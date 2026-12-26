@@ -1,0 +1,6 @@
+{
+  "name": "VISION",
+  "description": "Personal AI desktop environment with a 3D atomic particle engine, 22-state emotion engine, voice interaction, integrated browser, unified secret manager, and Neon PostgreSQL memory.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}

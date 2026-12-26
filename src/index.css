@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-vision-void: #020409;
+  --color-vision-base: #040710;
+  --color-vision-surface: #0c1222;
+  --color-vision-elevated: #11192e;
+  --color-vision-border: rgba(148, 163, 184, 0.11);
+  --color-vision-border-strong: rgba(148, 163, 184, 0.22);
+  --color-vision-electric: #3b82f6;
+  --color-vision-violet: #7c3aed;
+  --color-vision-cyan: #22d3ee;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #020409;
+    color: #e8edf6;
+    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+.font-display {
+  font-family: "Outfit", ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minimal custom scrollbars for dark desktop UI */
+.vision-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.vision-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vision-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 9999px;
+}
+
+.vision-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.32);
+}
+/* Range slider styling */
+input[type="range"].vision-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.2);
+  outline: none;
+}
+
+input[type="range"].vision-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #60a5fa;
+  border: 2px solid #0b1120;
+  cursor: pointer;
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+input[type="range"].vision-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: #93c5fd;
+}
+
+input[type="range"].vision-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #60a5fa;
+  border: 2px solid #0b1120;
+  cursor: pointer;
+}
+
+@keyframes sidebar-wave-breathe {
+  0%, 100% {
+    transform: translateY(0px) scaleY(1);
+    opacity: 0.48;
+  }
+  50% {
+    transform: translateY(-6px) scaleY(1.06);
+    opacity: 0.72;
+  }
+}
+
+.sidebar-wave-alive {
+  transform-origin: bottom center;
+  animation: sidebar-wave-breathe 7.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

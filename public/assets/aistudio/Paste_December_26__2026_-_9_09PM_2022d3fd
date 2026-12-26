@@ -1,0 +1,1247 @@
+# VISION 2.0 — COMPLETE PROJECT REBUILD
+
+## PROJECT IDENTITY
+
+Project name: VISION
+AI assistant identity: JARVIS
+
+Build a complete, futuristic, intelligent personal AI desktop environment called VISION.
+
+This is a complete rebuild from a clean foundation.
+
+Do not reuse broken legacy code, previous placeholder implementations, simulated features or unnecessary architecture from earlier versions.
+
+I want a real application with a beautiful interface, a sophisticated atomic particle engine, emotional intelligence, natural voice interaction, a Chromium-based browser, AI integrations and persistent memory.
+
+Act as a senior:
+- Software architect.
+- AI engineer.
+- GPU graphics programmer.
+- Three.js developer.
+- Chromium/Electron developer.
+- UI/UX designer.
+- Voice AI engineer.
+- Backend engineer.
+
+Your responsibility is to design, implement, test and progressively complete this application.
+
+Do not simply generate a frontend prototype.
+
+The ultimate goal is a genuinely functional AI desktop assistant.
+
+---
+
+# PART 1 — EXACT USER INTERFACE
+
+## 1.1 Design reference
+
+The uploaded VISION reference screenshot is the primary design specification.
+
+Reproduce its layout, proportions, positioning, visual hierarchy, spacing and appearance as closely as possible.
+
+Do not redesign it into a conventional chatbot.
+
+Do not change the overall three-section layout.
+
+The only major visual difference from the reference should be the new atomic sphere and its flowing energy waves.
+
+### Visual identity
+
+- Matte black background.
+- Dark navy undertones.
+- Electric blue and violet illumination.
+- Thin subtle borders.
+- Minimalist typography.
+- Premium desktop software appearance.
+- Smooth animations.
+- Subtle glass effects only where appropriate.
+- No excessive gradients.
+- No unnecessary cards.
+- No clutter.
+
+The application should feel like a premium AI operating environment.
+
+## 1.2 Main layout
+
+The interface has three main sections.
+
+### LEFT — Navigation sidebar
+
+Reproduce the reference sidebar.
+
+Include:
+
+- VISION logo.
+- JARVIS identity.
+- New Chat.
+- Search Chats.
+- Pinned.
+- History.
+- Settings.
+- About.
+- User profile at the bottom.
+
+Requirements:
+
+- Collapsible sidebar.
+- Smooth opening and closing.
+- Persistent conversation history.
+- Search functionality.
+- Chat pinning.
+- User account controls.
+
+Keep the sidebar narrow and minimalist.
+
+### CENTER — Main VISION workspace
+
+This is the main identity of the application.
+
+At the centre:
+
+- Large animated atomic particle sphere.
+- Flowing energy waves.
+- VISION branding.
+- JARVIS subtitle.
+- Browse.
+- Search.
+- Research.
+- Assist.
+
+Below the sphere:
+
+- Main conversational input.
+- Attachment button.
+- AI model selector.
+- Send button.
+
+Below the input:
+
+- Search on Google.
+- Open Browser.
+- Research for me.
+- Summarise this page.
+
+Keep these controls compact and elegant.
+
+The sphere must remain the visual focus.
+
+### RIGHT — Integrated browser
+
+The right section must contain a genuine Chromium browser.
+
+Reproduce the browser layout from the reference screenshot.
+
+Include:
+
+- Tab bar.
+- Multiple tabs.
+- New tab button.
+- Back.
+- Forward.
+- Refresh.
+- Address bar.
+- Bookmark control.
+- Browser settings.
+- Full-screen control.
+
+The browser must display actual websites.
+
+It must not be an HTML mockup of a browser.
+
+### BOTTOM RIGHT — JARVIS Assistant panel
+
+Create the compact assistant panel shown in the reference.
+
+Display:
+
+- JARVIS identity.
+- Online/offline state.
+- Current activity.
+- Contextual assistant messages.
+- Browser-related suggestions.
+- Voice interaction state.
+
+The panel must remain compact and must not obstruct the browser.
+
+---
+
+# PART 2 — ATOMIC PARTICLE SPHERE
+
+THIS IS THE MOST IMPORTANT PART OF VISION.
+
+Do not build a generic glowing orb.
+
+Do not use a static image.
+
+Do not use a simple particle ball with decorative rings.
+
+Build a genuine three-dimensional atomic particle system.
+
+The sphere represents JARVIS's digital consciousness.
+
+## 2.1 Particle capacity
+
+Target: 10 MILLION ATOMS.
+
+The rendering architecture should be designed to support a maximum capacity of approximately 10 million particles, subject to GPU memory and hardware capabilities.
+
+Use:
+
+- Three.js.
+- WebGPU where supported.
+- WebGL2 fallback.
+- GPU instancing.
+- Custom GLSL/WGSL shaders.
+- GPU-side particle simulation where practical.
+- Efficient particle buffers.
+- Adaptive level of detail.
+- Spatially efficient rendering.
+- Dynamic particle density.
+
+NEVER create 10 million individual JavaScript objects or DOM elements.
+
+Use GPU-efficient representations.
+
+The system must adapt to available hardware.
+
+Prioritise smooth performance and visual quality.
+
+The particle engine must be independent of the chat interface.
+
+## 2.2 Atomic appearance
+
+Each atom should have:
+
+- A luminous particle core.
+- Bright central illumination.
+- Soft surrounding glow.
+- Variable size.
+- Variable brightness.
+- Depth-based lighting.
+- Individual movement.
+- Natural particle trails.
+
+The sphere must have depth and dimensionality.
+
+The interior should be densely populated.
+
+The outer boundary should contain highly visible glowing particles.
+
+The result should look like a complex artificial intelligence atomic structure.
+
+## 2.3 Orbital system
+
+Create numerous orbiting energy paths around the sphere.
+
+Each orbital should have:
+
+- Different inclination.
+- Different radius.
+- Different rotational speed.
+- Different direction.
+- Elliptical trajectories.
+- Glowing trails.
+- Dynamic illumination.
+
+Some atoms should move along orbital paths.
+
+Others should move independently through the structure.
+
+The sphere should feel alive.
+
+## 2.4 Flowing energy waves
+
+Create multiple waves surrounding and passing through the sphere.
+
+These waves are essential.
+
+They should:
+
+- Flow continuously.
+- Move around the sphere.
+- Pass through the atomic structure.
+- React to voice activity.
+- Respond to emotions.
+- Change amplitude.
+- Change speed.
+- Change colour.
+- Create energy pulses.
+
+The waves should feel like energy travelling through a living system.
+
+Do not make them look like simple static sine-wave rings.
+
+## 2.5 Particle disintegration
+
+Implement a complete disintegration and reconstruction system.
+
+The sphere must be able to break apart into millions of luminous particles.
+
+Disintegration sequence:
+
+1. Orbital energy begins increasing.
+2. The particle structure destabilises.
+3. Atoms separate from their original positions.
+4. Particles travel outward.
+5. Trails stretch behind moving atoms.
+6. Energy waves expand.
+7. The sphere transforms into a dispersed particle cloud.
+
+Reconstruction sequence:
+
+1. Particles begin responding to the reconstruction field.
+2. The cloud starts rotating.
+3. Atoms travel towards the centre.
+4. Orbital paths begin reforming.
+5. The atomic structure becomes denser.
+6. The sphere completely reforms.
+7. The energy waves return to their normal flow.
+
+Support:
+
+- Full disintegration.
+- Partial disintegration.
+- Gentle disintegration.
+- Explosive dispersion.
+- Vortex dispersion.
+- Rapid reconstruction.
+- Slow reconstruction.
+
+All animations must be continuous and configurable.
+
+## 2.6 Zoom gestures
+
+Implement interactive zoom.
+
+Support:
+
+- Mouse wheel.
+- Touchpad gestures.
+- Pinch-to-zoom.
+- Touchscreen gestures.
+
+Zooming in should reveal the detailed atomic structure.
+
+Zooming out should reveal a larger particle cloud and allow the sphere to disperse.
+
+Allow configurable zoom sensitivity.
+
+Include smooth interpolation and gesture thresholds.
+
+The sphere must be able to reconstruct after zoom interaction.
+
+---
+
+# PART 3 — COLOUR AND VISUAL PERSONALISATION
+
+Create a complete colour engine.
+
+The user must be able to customise the sphere.
+
+Include these presets:
+
+1. Electric Blue.
+2. Violet.
+3. Crimson Red.
+4. Arctic Cyan.
+5. Emerald Green.
+6. Amber.
+7. White Plasma.
+8. Custom RGB.
+
+Allow independent colour control for:
+
+- Main particles.
+- Particle cores.
+- Particle glow.
+- Orbital trails.
+- Energy waves.
+- Disintegration effects.
+- Reconstruction effects.
+
+Include:
+
+- Brightness.
+- Glow intensity.
+- Colour saturation.
+- Transition speed.
+- Particle size.
+- Wave intensity.
+- Colour blending.
+
+All colour transitions should be smooth.
+
+Allow emotional states to temporarily override the normal colour theme.
+
+When the emotion changes, the sphere should transition organically.
+
+---
+
+# PART 4 — 22-STATE EMOTION ENGINE
+
+JARVIS must have a dedicated emotion system.
+
+It must recognise and represent 22 emotional states.
+
+1. Happiness.
+2. Sadness.
+3. Anger.
+4. Fear.
+5. Disgust.
+6. Surprise.
+7. Curiosity.
+8. Excitement.
+9. Amusement.
+10. Empathy.
+11. Confidence.
+12. Calmness.
+13. Confusion.
+14. Frustration.
+15. Focus.
+16. Determination.
+17. Thinking.
+18. Concern.
+19. Sleepiness.
+20. Pride.
+21. Playfulness.
+22. Analytical.
+
+## 4.1 Emotion-to-sphere mapping
+
+Every state should have its own configurable visual identity.
+
+Emotion affects:
+
+- Particle colour.
+- Particle brightness.
+- Particle velocity.
+- Orbital movement.
+- Wave amplitude.
+- Wave speed.
+- Glow.
+- Particle density.
+- Disintegration behaviour.
+- Reconstruction behaviour.
+
+Example mappings:
+
+HAPPINESS:
+Golden or bright cyan particles, energetic waves and lively orbitals.
+
+SADNESS:
+Deep blue particles, slow movement and softer illumination.
+
+ANGER:
+Crimson particles, aggressive orbital motion and strong energy pulses.
+
+CURIOSITY:
+Violet and cyan illumination, exploratory particle motion.
+
+EXCITEMENT:
+Bright particles, fast orbitals and expanding waves.
+
+EMPATHY:
+Soft violet and blue, gentle particles and warm illumination.
+
+CONFIDENCE:
+Electric blue, stable orbital paths and powerful controlled pulses.
+
+CALMNESS:
+Soft blue, gentle waves and smooth orbital motion.
+
+THINKING:
+Particles reorganise and rotate, with concentrated light pulses.
+
+FOCUS:
+Dense central particle structure, controlled motion and concentrated illumination.
+
+These are initial definitions. Make the mappings configurable.
+
+## 4.2 Emotional intelligence
+
+Do not randomly change emotional states.
+
+The emotion engine must receive contextual information from the AI orchestration layer.
+
+Separate:
+
+- User's detected emotional state.
+- JARVIS's conversational emotional state.
+- JARVIS's current operational state.
+
+JARVIS should not simply copy the user's emotion.
+
+It should respond appropriately to the conversation.
+
+Use transition smoothing to avoid abrupt visual changes.
+
+Allow manual emotion selection for testing.
+
+---
+
+# PART 5 — VOICE AND AUDIO SYSTEM
+
+Build a complete voice interaction system.
+
+JARVIS must support both push-to-talk and continuous conversation modes.
+
+Include:
+
+- Microphone selection.
+- Microphone permissions.
+- Audio input.
+- Speech recognition.
+- Audio processing.
+- Text-to-speech.
+- Voice activity detection.
+- Audio playback.
+- Conversation interruption.
+- Audio visualisation.
+
+Support English, Hindi and Hindi-English code-switching.
+
+## 5.1 Six sphere operating states
+
+Create six primary visual states.
+
+### STATE 1 — IDLE
+
+- Sphere remains assembled.
+- Particles gently move.
+- Orbital paths rotate slowly.
+- Energy waves continuously flow.
+- Occasional light pulses.
+
+### STATE 2 — LISTENING
+
+When the user activates the microphone:
+
+- Sphere becomes attentive.
+- Particle brightness increases.
+- Waves respond to incoming audio.
+- Particles subtly move inward.
+- Audio amplitude influences animation intensity.
+
+### STATE 3 — AUDIO RECEIVED
+
+When audio has been received and is being processed:
+
+- Inward-moving particles.
+- Energy waves travel towards the centre.
+- Atoms pulse.
+- Processing indicator appears.
+
+### STATE 4 — THINKING
+
+While JARVIS processes the request:
+
+- Particles reorganise.
+- Orbital speeds change.
+- Energy pulses travel around the sphere.
+- Partial disintegration may occur.
+- The sphere gradually stabilises.
+
+### STATE 5 — SPEAKING
+
+When JARVIS generates audio:
+
+- Particle brightness reacts to audio amplitude.
+- Waves synchronise with the voice.
+- Orbital movement responds to sound energy.
+- Speech produces dynamic energy pulses.
+
+Use actual audio analysis.
+
+Do not generate random speaking animations.
+
+Use Web Audio API frequency analysis and amplitude information.
+
+### STATE 6 — SLEEP
+
+Create a dedicated sleep mode.
+
+When activated:
+
+- The sphere slowly disintegrates.
+- Atoms disperse into space.
+- Orbital trails disappear.
+- Energy waves fade.
+- Particles become dimmer.
+- The system enters a minimal activity state.
+
+When awakened:
+
+- Particles begin returning.
+- The sphere reconstructs.
+- Orbital paths reappear.
+- Energy waves become active.
+- Brightness gradually increases.
+
+Sleep and wake transitions must be configurable.
+
+---
+
+# PART 6 — ELEVENLABS VOICE INTEGRATION
+
+Use ElevenLabs for JARVIS voice generation.
+
+JARVIS voice identity:
+
+A mature, deep, calm, intelligent male voice.
+
+It should be:
+- Natural.
+- Warm.
+- Professional.
+- Confident.
+- Expressive.
+- Consistent.
+
+Settings:
+
+- ElevenLabs API key.
+- Voice ID.
+- Voice selection.
+- Model selection.
+- Stability.
+- Similarity boost.
+- Style.
+- Speaking speed.
+- Output format.
+- Connection testing.
+
+The assistant must use its selected voice consistently.
+
+Support emotional expression through suitable voice settings where the selected API model supports it.
+
+Use actual generated audio for sphere animation.
+
+Do not fake audio generation.
+
+---
+
+# PART 7 — AI PROVIDER ARCHITECTURE
+
+IMPORTANT: GOOGLE GEMINI MUST NOT BE INCLUDED.
+
+Remove Gemini completely from the project.
+
+Do not include Gemini API settings, model selection, dependencies, fallback logic or references.
+
+The initial supported integrations are:
+
+1. NVIDIA.
+2. OpenRouter.
+3. ElevenLabs.
+4. Neon PostgreSQL.
+
+## 7.1 NVIDIA
+
+Support NVIDIA AI APIs and compatible NVIDIA NIM endpoints.
+
+Settings:
+
+- API key.
+- Base URL.
+- Model selection.
+- Connection testing.
+- Provider status.
+
+## 7.2 OpenRouter
+
+Support OpenRouter.
+
+Settings:
+
+- API key.
+- Model discovery.
+- Model selection.
+- Default model.
+- Connection testing.
+- Provider status.
+
+Allow the user to choose different models for different tasks when supported.
+
+## 7.3 AI orchestration
+
+Build a provider-independent AI orchestration layer.
+
+Responsibilities:
+
+- Select the active provider.
+- Send user messages.
+- Maintain conversation context.
+- Handle streaming responses.
+- Manage tool calls.
+- Handle errors.
+- Switch to configured fallback providers.
+- Track usage where available.
+
+The application must not be permanently tied to a single model.
+
+Do not simulate API responses.
+
+Do not pretend a provider is connected when it is not.
+
+---
+
+# PART 8 — NEON DATABASE AND MEMORY
+
+Use Neon PostgreSQL for persistent application storage.
+
+Neon is the database integration, not an AI provider.
+
+Support:
+
+- Secure connection string configuration.
+- Database connection testing.
+- Persistent conversations.
+- User preferences.
+- Chat history.
+- Pinned conversations.
+- Assistant settings.
+- Browser bookmarks metadata.
+- Memory records.
+- Configuration metadata.
+
+Build a proper database schema.
+
+Include migrations and backups or export facilities where appropriate.
+
+Never expose database credentials in frontend code.
+
+Use server-side database connections.
+
+Do not store raw sensitive API credentials in ordinary database tables.
+
+---
+
+# PART 9 — UNIFIED SECRET MANAGER
+
+Create a dedicated interface:
+
+Settings → API & Integrations → Secrets.
+
+This is mandatory.
+
+Support four secret configurations:
+
+### NVIDIA
+NVIDIA API key.
+
+### OpenRouter
+OpenRouter API key.
+
+### ElevenLabs
+ElevenLabs API key.
+
+### Neon
+Neon PostgreSQL connection string.
+
+## Secret Manager UI
+
+Each integration must provide:
+
+- Provider name.
+- Credential type.
+- Password-style masked input.
+- Eye icon for revealing newly entered credentials.
+- Save Secret.
+- Update Secret.
+- Remove Secret.
+- Test Connection.
+- Connection status.
+- Last connection test.
+
+Show separate states for:
+
+- Not configured.
+- Configured.
+- Connection verified.
+- Connection failed.
+
+Never expose the previously saved full secret to the frontend.
+
+When a credential is saved, show only a masked representation.
+
+Allow users to replace or remove credentials.
+
+## Security
+
+- Store credentials using encrypted storage.
+- Prefer operating-system secure credential storage for desktop deployment.
+- Use secure server-side secret storage for server deployments.
+- Never expose keys in frontend JavaScript.
+- Never put keys in URLs.
+- Never print keys in logs.
+- Never commit credentials to GitHub.
+- Never send credentials to analytics services.
+- Restrict access to credentials to the relevant backend integration.
+
+The Neon connection string must receive the same protection as the API keys.
+
+Do not confuse saved credentials with verified connections.
+
+---
+
+# PART 10 — CHROMIUM BROWSER
+
+Build a genuine integrated Chromium browser.
+
+Recommended desktop architecture: Electron with Chromium.
+
+The browser must be functional.
+
+Include:
+
+- Multiple tabs.
+- Google search.
+- Address bar.
+- Back and forward.
+- Refresh.
+- Bookmarks.
+- Browser history.
+- Downloads.
+- Website navigation.
+- Browser permissions.
+- Full-screen mode.
+- New tab.
+- Tab closing.
+- Tab switching.
+
+Support websites such as:
+
+- Google.
+- Instagram.
+- YouTube.
+- Other normal websites.
+
+Use appropriate browser isolation and secure context separation.
+
+Do not allow arbitrary websites to access application secrets.
+
+Do not expose Electron privileged APIs to untrusted websites.
+
+---
+
+# PART 11 — JARVIS BROWSER AGENT
+
+JARVIS should be capable of assisting with browser operations.
+
+Initial abilities:
+
+- Open websites.
+- Search Google.
+- Read web pages.
+- Summarise pages.
+- Extract information.
+- Navigate between tabs.
+- Assist with website workflows.
+- Interact with supported websites.
+- Provide contextual browser suggestions.
+
+The agent should use controlled tools rather than unrestricted access to the desktop.
+
+Require user confirmation for:
+
+- Purchases.
+- Sending messages.
+- Submitting important forms.
+- Deleting information.
+- Other consequential actions.
+
+Never claim an action succeeded until it has actually succeeded.
+
+---
+
+# PART 12 — COMPLETE SETTINGS INTERFACE
+
+Create a premium Settings environment.
+
+Use the same black and navy visual language.
+
+Organise settings into categories.
+
+## GENERAL
+
+- Application startup.
+- Language.
+- Notifications.
+- Default AI provider.
+- Startup behaviour.
+
+## APPEARANCE
+
+- Sphere colour.
+- Custom RGB.
+- Particle brightness.
+- Glow.
+- Wave intensity.
+- Animation speed.
+- Background appearance.
+
+## PARTICLE ENGINE
+
+- Maximum particle capacity.
+- Quality presets.
+- GPU rendering mode.
+- Adaptive rendering.
+- Performance settings.
+- Zoom sensitivity.
+- Disintegration speed.
+- Reconstruction speed.
+
+## EMOTION ENGINE
+
+- Emotion detection.
+- Emotional animation toggle.
+- Emotion intensity.
+- Colour mapping.
+- Manual emotion selection.
+
+## VOICE
+
+- Microphone selection.
+- Audio sensitivity.
+- Push-to-talk.
+- Continuous conversation.
+- ElevenLabs settings.
+- Voice selection.
+- Speaking speed.
+- Language preferences.
+
+## AI PROVIDERS
+
+- NVIDIA.
+- OpenRouter.
+- Model selection.
+- Default provider.
+- Fallback provider.
+- Connection testing.
+
+## SECRETS
+
+- NVIDIA API key.
+- OpenRouter API key.
+- ElevenLabs API key.
+- Neon connection string.
+
+Use the unified Secret Manager.
+
+## DATABASE
+
+- Neon connection status.
+- Database testing.
+- Persistent memory.
+- Data export.
+- Database configuration.
+
+## BROWSER
+
+- Default search engine.
+- Startup page.
+- Download location.
+- Bookmarks.
+- History.
+- Privacy settings.
+- Website permissions.
+
+---
+
+# PART 13 — MEMORY AND CONVERSATIONS
+
+Build persistent conversations.
+
+JARVIS should maintain context across messages.
+
+Include:
+
+- New conversations.
+- Conversation history.
+- Search chats.
+- Pinned chats.
+- Rename conversations.
+- Delete conversations.
+- Persistent user preferences.
+- Configurable long-term memory.
+
+Memory should be managed separately from temporary conversation context.
+
+Allow the user to inspect and manage stored memories.
+
+Use Neon for persistent storage.
+
+---
+
+# PART 14 — TECHNICAL ARCHITECTURE
+
+Recommended architecture:
+
+FRONTEND:
+- React.
+- TypeScript.
+- Modern component architecture.
+- Responsive desktop layout.
+
+DESKTOP:
+- Electron.
+- Chromium.
+
+GRAPHICS:
+- Three.js.
+- WebGPU.
+- WebGL2 fallback.
+- GPU instancing.
+- Custom shaders.
+
+BACKEND:
+- Node.js.
+- Secure API routes.
+- AI orchestration.
+- Tool execution.
+- Credential management.
+
+DATABASE:
+- Neon PostgreSQL.
+
+VOICE:
+- ElevenLabs.
+- Web Audio API.
+- Speech recognition integration.
+
+Use independent modules:
+
+1. Application shell.
+2. Navigation.
+3. Chat system.
+4. Browser.
+5. Particle engine.
+6. Emotion engine.
+7. Audio engine.
+8. Voice engine.
+9. AI orchestration.
+10. Secret Manager.
+11. Database.
+12. Memory.
+13. Browser agent.
+14. Settings.
+
+The particle engine must be independent from the chat interface.
+
+The browser must be isolated from privileged application functions.
+
+The backend must handle API credentials and provider communication.
+
+---
+
+# PART 15 — PERFORMANCE REQUIREMENTS
+
+VISION should be optimised for real hardware.
+
+Support:
+
+- GPU capability detection.
+- Adaptive particle rendering.
+- Dynamic quality.
+- Frame-rate monitoring.
+- Memory management.
+- Efficient shaders.
+- Background throttling.
+- Smooth interface transitions.
+
+The target is 60 FPS where hardware permits.
+
+The 10-million-particle figure is a maximum design target, not a requirement to render that many particles on every device.
+
+Never sacrifice the usability of the application to maintain particle density.
+
+Provide performance presets:
+
+- Low.
+- Balanced.
+- High.
+- Ultra.
+- Adaptive.
+
+---
+
+# PART 16 — DEVELOPMENT ROADMAP
+
+Do not attempt to build every system in one untested step.
+
+Develop the project in the following order.
+
+## PHASE 1 — FOUNDATION
+
+Build:
+
+- Electron application.
+- Chromium workspace.
+- Exact reference UI.
+- Navigation sidebar.
+- Main workspace.
+- Browser panel.
+- JARVIS assistant panel.
+- Settings structure.
+
+Acceptance criteria:
+The application launches and reproduces the reference layout.
+
+## PHASE 2 — PARTICLE ENGINE
+
+Build:
+
+- Three-dimensional atomic sphere.
+- GPU rendering.
+- Orbital system.
+- Flowing waves.
+- Particle zoom.
+- Disintegration.
+- Reconstruction.
+- Colour presets.
+
+Acceptance criteria:
+The sphere works independently and responds to interactive controls.
+
+## PHASE 3 — EMOTION ENGINE
+
+Build all 22 emotional states.
+
+Connect emotional state to particle movement, waves, colours and animation.
+
+Acceptance criteria:
+Different emotions produce clearly distinguishable visual behaviour.
+
+## PHASE 4 — VOICE SYSTEM
+
+Build:
+
+- Microphone.
+- Listening.
+- Audio received.
+- Thinking.
+- Speaking.
+- Sleep.
+- Wake.
+
+Integrate ElevenLabs.
+
+Acceptance criteria:
+The sphere reacts to actual incoming and outgoing audio.
+
+## PHASE 5 — AI PROVIDERS
+
+Integrate:
+
+- NVIDIA.
+- OpenRouter.
+
+Build model selection, streaming and provider switching.
+
+Acceptance criteria:
+Real API requests work and errors are handled properly.
+
+## PHASE 6 — SECRET MANAGER AND DATABASE
+
+Integrate:
+
+- ElevenLabs credentials.
+- Neon credentials.
+- NVIDIA credentials.
+- OpenRouter credentials.
+
+Build secure secret storage and database persistence.
+
+Acceptance criteria:
+Credentials remain protected and connections can be tested.
+
+## PHASE 7 — MEMORY AND AGENT
+
+Build:
+
+- Persistent conversations.
+- Long-term memory.
+- Browser reading.
+- Search.
+- Summarisation.
+- Browser tools.
+
+Acceptance criteria:
+JARVIS can use browser information and retain permitted persistent context.
+
+## PHASE 8 — FINAL OPTIMISATION
+
+Test:
+
+- Application startup.
+- GPU performance.
+- Particle rendering.
+- Audio responsiveness.
+- Browser navigation.
+- AI providers.
+- Database.
+- Credential protection.
+- Memory.
+- Error recovery.
+
+Fix bugs before declaring completion.
+
+---
+
+# PART 17 — NON-NEGOTIABLE RULES
+
+1. Do not change the reference UI layout unnecessarily.
+2. Do not replace the atomic sphere with a generic orb.
+3. Do not use static images instead of a real particle engine.
+4. Do not create fake functionality.
+5. Do not create fake API connections.
+6. Do not include Gemini anywhere.
+7. Do not expose API keys.
+8. Do not store Neon credentials insecurely.
+9. Do not sacrifice performance for visual effects.
+10. Do not put the entire project inside one component.
+11. Do not silently skip incomplete features.
+12. Do not claim untested functionality is complete.
+13. Test each module before integrating it.
+14. Keep the codebase modular and maintainable.
+15. Preserve the exact visual identity of VISION.
+
+When something cannot be implemented immediately, report the limitation and continue with the parts that can be completed.
+
+Do not repeatedly ask the user to approve every development step.
+
+Make reasonable technical decisions independently.
+
+---
+
+# FINAL OBJECTIVE
+
+VISION must become a complete personal AI desktop environment.
+
+It should feel like an intelligent digital consciousness.
+
+The atomic sphere represents its identity.
+
+The ten-million-particle architecture represents its complexity.
+
+The waves represent its energy.
+
+The colour system represents its emotional state.
+
+The voice makes it feel alive.
+
+The Chromium browser connects it to the digital world.
+
+NVIDIA and OpenRouter provide AI intelligence.
+
+ElevenLabs provides its voice.
+
+Neon provides persistent data and memory.
+
+The interface must remain beautiful, minimalist, responsive and premium.
+
+Build a real product.
+
+Do not stop at a visual prototype.
+
+Do not declare VISION finished until the implemented features have been tested and verified.
