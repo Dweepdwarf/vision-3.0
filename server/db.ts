@@ -35,15 +35,22 @@ export function getNeonPool(): Pool | null {
   }
 
   const requiresNoSsl = /[?&]sslmode=disable\b/i.test(connString);
-  activePool = new Pool({
-    connectionString: connString,
-    ssl: requiresNoSsl ? false : { rejectUnauthorized: true },
-    max: 5,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
-  });
-  activeConnStringHash = h;
-  return activePool;
+  try {
+    activePool = new Pool({
+      connectionString: connString,
+      ssl: requiresNoSsl ? false : { rejectUnauthorized: true },
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
+    activeConnStringHash = h;
+    return activePool;
+  } catch (err) {
+    console.warn('[AI Studio] Database not connected — falling back to local mode:', err instanceof Error ? err.message : err);
+    activePool = null;
+    activeConnStringHash = null;
+    return null;
+  }
 }
 
 export function resetNeonPool(): void {
