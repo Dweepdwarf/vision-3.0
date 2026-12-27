@@ -38,6 +38,9 @@ interface LiveChatCornerProps {
   onToggleMic: () => void;
   onToggleStandby: () => void;
   onStopSpeech: () => void;
+  onSpeakMessage?: (msg: ChatMessage) => void;
+  speakingMessageId?: string | null;
+  activeTtsEngineLabel?: string | null;
   onRetryMessage: (assistantMsgId: string) => void;
   onExpandToFullChat: () => void;
   onOpenVoiceSettings: () => void;
@@ -67,6 +70,9 @@ export function LiveChatCorner({
   onToggleMic,
   onToggleStandby,
   onStopSpeech,
+  onSpeakMessage,
+  speakingMessageId = null,
+  activeTtsEngineLabel = null,
   onRetryMessage,
   onExpandToFullChat,
   onOpenVoiceSettings,
@@ -164,7 +170,7 @@ export function LiveChatCorner({
           <div className="flex h-full flex-col items-center justify-center text-center px-3 gap-2">
             <p className="text-[11.5px] text-slate-400 leading-relaxed">
               {isAwake
-                ? 'Type or speak below. Text replies always appear even when Kokoro-82M is offline.'
+                ? 'Type or speak below. VISION replies appear here and speak aloud via your active TTS engine.'
                 : wakeListenerState === 'active'
                   ? 'Standby · Mic ON 24/7 — say “VISION” to wake automatically.'
                   : wakeListenerState === 'waiting_permission'
@@ -220,6 +226,30 @@ export function LiveChatCorner({
                   {msg.transcriptSource === 'voice' && <span>· voice</span>}
                   {!isUser && msg.visionEmotion && (
                     <span className="capitalize">· {msg.visionEmotion}</span>
+                  )}
+                  {!isUser && !msg.error && onSpeakMessage && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        speakingMessageId === msg.id ? onStopSpeech() : onSpeakMessage(msg)
+                      }
+                      aria-label={
+                        speakingMessageId === msg.id ? 'Stop speaking message' : 'Speak message'
+                      }
+                      title={
+                        speakingMessageId === msg.id ? 'Stop TTS playback' : 'Play with VISION TTS'
+                      }
+                      className={`inline-flex items-center gap-0.5 hover:text-sky-200 transition-colors ${
+                        speakingMessageId === msg.id ? 'text-sky-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {speakingMessageId === msg.id ? (
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                      ) : (
+                        <Volume2 className="h-2.5 w-2.5" />
+                      )}
+                      <span>{speakingMessageId === msg.id ? 'Stop' : 'Speak'}</span>
+                    </button>
                   )}
                   <button
                     type="button"
@@ -293,7 +323,7 @@ export function LiveChatCorner({
             <div className="flex items-center justify-between gap-2 text-[10.5px] text-blue-200">
               <span className="inline-flex items-center gap-1.5">
                 <Volume2 className="h-3 w-3 text-blue-400" />
-                Speaking via Kokoro (local)
+                Speaking via {activeTtsEngineLabel || 'VISION TTS'}
               </span>
               <button
                 type="button"

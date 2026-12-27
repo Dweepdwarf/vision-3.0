@@ -15,6 +15,7 @@ import {
   Sparkles,
   Square,
   Sun,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -47,6 +48,12 @@ import { VisionLogo } from './VisionLogo';
 import { ShortcutIcon } from './settings/ShortcutIcon';
 import { HomeModelPicker } from './HomeModelPicker';
 import { formatVoiceEngineStateLabel } from '../engine/voice';
+import { VisualExplanationOverlay } from './VisualExplanationOverlay';
+import type {
+  ProjectedVisualLabel,
+  VisualMode,
+  VisualPlaybackSnapshot,
+} from '../engine/visual/types';
 
 interface CenterWorkspaceProps {
   engineState: AtomicEngineState;
@@ -109,6 +116,21 @@ interface CenterWorkspaceProps {
   onToggleStandby: () => void;
   sampleAudio?: () => Readonly<import('../types/vision').AudioMetricsFrame>;
   chatWorkspaceNode?: React.ReactNode;
+  visualSnapshot?: VisualPlaybackSnapshot | null;
+  visualLabels?: ProjectedVisualLabel[];
+  visualShowLabels?: boolean;
+  visualMode?: VisualMode;
+  onChangeVisualMode?: (mode: VisualMode) => void;
+  onVisualTogglePause?: () => void;
+  onVisualPrevScene?: () => void;
+  onVisualNextScene?: () => void;
+  onVisualReplay?: () => void;
+  onVisualAdjustSpeed?: (speed: number) => void;
+  onVisualStopRestore?: () => void;
+  activeTtsEngineLabel?: string | null;
+  onSpeakMessage?: (msg: ChatMessage) => void;
+  onStopSpeech?: () => void;
+  speakingMessageId?: string | null;
 }
 
 function GoogleIcon() {
@@ -214,6 +236,21 @@ export function CenterWorkspace({
   onToggleStandby,
   sampleAudio,
   chatWorkspaceNode,
+  visualSnapshot = null,
+  visualLabels = [],
+  visualShowLabels = true,
+  visualMode = 'auto',
+  onChangeVisualMode,
+  onVisualTogglePause,
+  onVisualPrevScene,
+  onVisualNextScene,
+  onVisualReplay,
+  onVisualAdjustSpeed,
+  onVisualStopRestore,
+  activeTtsEngineLabel = null,
+  onSpeakMessage,
+  onStopSpeech,
+  speakingMessageId = null,
 }: CenterWorkspaceProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -284,6 +321,21 @@ export function CenterWorkspace({
           onEngineReady={onEngineReady}
         />
       </div>
+
+      {/* Contextual AI-powered visual explanation HUD (no backdrop-blur over WebGL) */}
+      {workspaceMode !== 'chat' && !showThread && visualSnapshot?.active && (
+        <VisualExplanationOverlay
+          snapshot={visualSnapshot}
+          labels={visualLabels}
+          showLabels={visualShowLabels}
+          onTogglePause={() => onVisualTogglePause?.()}
+          onPrevScene={() => onVisualPrevScene?.()}
+          onNextScene={() => onVisualNextScene?.()}
+          onReplay={() => onVisualReplay?.()}
+          onAdjustSpeed={(s) => onVisualAdjustSpeed?.(s)}
+          onStopRestore={() => onVisualStopRestore?.()}
+        />
+      )}
 
       {/* Subtle ambient silk energy waves at bottom */}
       <LivingEnergyWaves
@@ -493,6 +545,23 @@ export function CenterWorkspace({
             </label>
           )}
 
+          {onChangeVisualMode && (
+            <label className="block space-y-1 text-[11px]">
+              <span className="text-slate-500">Visual explanations</span>
+              <select
+                value={visualMode}
+                onChange={(e) => onChangeVisualMode(e.target.value as VisualMode)}
+                aria-label="Visual explanation mode"
+                className="w-full rounded-md border border-slate-500/20 bg-[#0b1222] px-2 py-1.5 text-slate-200 outline-none"
+              >
+                <option value="auto">Auto (educational concepts)</option>
+                <option value="always">Always visualize explanations</option>
+                <option value="manual">Manual only (on request)</option>
+                <option value="voice_only">Voice / text only (sphere stays)</option>
+              </select>
+            </label>
+          )}
+
           <div className="space-y-1.5 pt-0.5">
             <div className="flex items-center justify-between text-[10.5px] text-slate-500">
               <span>Colour profile</span>
@@ -589,8 +658,8 @@ export function CenterWorkspace({
         </div>
       ) : (
       <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-        {!showThread && (
-          <div className="flex flex-col items-center justify-end pb-6 px-6 text-center select-none">
+        {!showThread && !visualSnapshot?.active && (
+          <div className="flex flex-col items-center justify-end pb-5 px-6 text-center select-none">
             <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-[0.28em] text-slate-100/95">
               VISION
             </h1>
@@ -606,13 +675,59 @@ export function CenterWorkspace({
                 : isSending
                   ? 'Thinking… say “stop” to cancel'
                   : speechPhase === 'generating'
-                    ? 'Generating speech…'
+                    ? `Generating speech${activeTtsEngineLabel ? ` (${activeTtsEngineLabel})` : ''}…`
                     : voiceState === 'LISTENING'
                       ? 'Listening · Say “stop” to interrupt or “go to sleep”'
                       : voiceState === 'SPEAKING'
-                        ? 'Speaking · Say “stop” to interrupt'
+                        ? `Speaking${activeTtsEngineLabel ? ` (${activeTtsEngineLabel})` : ''} · Say “stop” to interrupt`
                         : formatVoiceEngineStateLabel(voiceState)}
             </p>
+            {partialTranscript && (
+              <p className="mt-1.5 max-w-[54ch] truncate text-xs italic text-sky-200/90">
+                “{partialTranscript}”
+              </p>
+            )}
+            {(() => {
+              const spokenMsg =
+                (speakingMessageId
+                  ? messages.find((m) => m.id === speakingMessageId && m.role === 'assistant')
+                  : undefined) ||
+                (!isSleep && voiceState === 'SPEAKING'
+                  ? [...messages].reverse().find((m) => m.role === 'assistant' && !m.error && !m.cancelled)
+                  : undefined);
+              if (!spokenMsg) return null;
+              return (
+                <div className="pointer-events-auto mt-2 flex max-w-[60ch] items-center gap-2 text-xs leading-snug text-slate-300/90">
+                  <span className="line-clamp-2">{spokenMsg.content}</span>
+                  {onStopSpeech && (
+                    <button
+                      type="button"
+                      onClick={onStopSpeech}
+                      aria-label="Stop speaking"
+                      className="shrink-0 rounded-full border border-slate-500/30 bg-[#0b1325]/90 px-2 py-0.5 text-[10.5px] text-slate-200 hover:border-sky-400/50 hover:text-white"
+                    >
+                      Stop
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+            {voiceError && (
+              <p
+                role="status"
+                className="mt-1.5 max-w-[62ch] text-[11px] leading-snug text-rose-300/90"
+              >
+                {voiceError}
+              </p>
+            )}
+            {ttsNotice && (
+              <p
+                role="status"
+                className="mt-1 max-w-[62ch] text-[11px] leading-snug text-amber-200/85"
+              >
+                {ttsNotice}
+              </p>
+            )}
             {isSleep && (
               <button
                 type="button"
@@ -622,21 +737,6 @@ export function CenterWorkspace({
                 <Power className="h-3.5 w-3.5 text-blue-300" />
                 Wake VISION
               </button>
-            )}
-            {partialTranscript && (
-              <p className="mt-2 max-w-[60ch] text-xs italic text-sky-200">
-                “{partialTranscript}”
-              </p>
-            )}
-            {ttsNotice && ttsNotice !== voiceError && (
-              <p className="pointer-events-auto mt-2 max-w-[60ch] rounded-lg border border-amber-400/30 bg-amber-950/55 px-3 py-1 text-[11px] text-amber-200">
-                {ttsNotice}
-              </p>
-            )}
-            {voiceError && !isSleep && (
-              <p className="mt-2 max-w-[60ch] text-[11px] text-red-300">
-                {voiceError}
-              </p>
             )}
           </div>
         )}
@@ -750,6 +850,31 @@ export function CenterWorkspace({
                                 <span aria-hidden="true">·</span>
                                 <span className="capitalize">{msg.visionEmotion}</span>
                               </>
+                            )}
+                            {onSpeakMessage && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakingMessageId === msg.id
+                                    ? onStopSpeech?.()
+                                    : onSpeakMessage(msg)
+                                }
+                                aria-label={
+                                  speakingMessageId === msg.id
+                                    ? 'Stop speaking message'
+                                    : 'Speak message'
+                                }
+                                className={`ml-1 inline-flex items-center gap-1 hover:text-sky-200 ${
+                                  speakingMessageId === msg.id ? 'text-sky-300' : 'text-slate-400'
+                                }`}
+                              >
+                                {speakingMessageId === msg.id ? (
+                                  <Square className="h-2.5 w-2.5 fill-current" />
+                                ) : (
+                                  <Volume2 className="h-2.5 w-2.5" />
+                                )}
+                                <span>{speakingMessageId === msg.id ? 'Stop' : 'Speak'}</span>
+                              </button>
                             )}
                           </div>
                         )}

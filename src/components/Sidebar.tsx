@@ -3,11 +3,15 @@ import {
   Bookmark,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   History,
+  Home,
   Info,
   MessageSquare,
   Moon,
   PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Pin,
   PinOff,
@@ -35,6 +39,8 @@ interface SidebarProps {
   onOpenAbout: () => void;
   onOpenChatWorkspace: () => void;
   chatWorkspaceActive: boolean;
+  onGoHome: () => void;
+  homeActive: boolean;
   voiceState: VoiceEngineState;
   isAwake: boolean;
   onToggleStandby: () => void;
@@ -58,6 +64,8 @@ export function Sidebar({
   onOpenAbout,
   onOpenChatWorkspace,
   chatWorkspaceActive,
+  onGoHome,
+  homeActive,
   voiceState,
   isAwake,
   onToggleStandby,
@@ -190,47 +198,62 @@ export function Sidebar({
   return (
     <aside
       aria-label="Primary navigation"
-      className={`relative flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-500/12 bg-[#040710] transition-[width] duration-200 ease-out ${
-        collapsed ? 'w-[60px]' : 'w-[196px]'
+      className={`relative flex h-full shrink-0 flex-col border-r border-slate-500/15 bg-[#040710] transition-[width] duration-200 ease-out ${
+        collapsed ? 'w-[60px]' : 'w-[200px]'
       }`}
     >
-      {/* Subtle lower-left flowing sapphire wave accent matching reference */}
-      <svg
-        viewBox="0 0 220 280"
-        fill="none"
-        aria-hidden="true"
-        className="sidebar-wave-alive pointer-events-none absolute inset-x-0 bottom-14 w-full opacity-55"
+      {/* Left sidebar edge slider handle */}
+      <button
+        type="button"
+        onClick={onToggleCollapse}
+        aria-label={collapsed ? 'Slide open left sidebar' : 'Slide close left sidebar'}
+        title={collapsed ? 'Expand left sidebar' : 'Collapse left sidebar'}
+        className="group absolute -right-3 top-1/2 z-30 flex h-12 w-5 -translate-y-1/2 items-center justify-center rounded-r-lg border border-l-0 border-slate-500/25 bg-[#080e1c]/95 text-slate-400 shadow-md transition-colors hover:border-blue-400/50 hover:bg-[#0d1830] hover:text-blue-200"
       >
-        <defs>
-          <linearGradient id="sidebar-wave-grad" x1="0" y1="0" x2="220" y2="240" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#1d4ed8" stopOpacity="0.08" />
-            <stop offset="45%" stopColor="#3b82f6" stopOpacity="0.34" />
-            <stop offset="100%" stopColor="#1e3a8a" stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M-20 40 C 35 120, 120 75, 220 155 C 155 150, 75 180, -20 130 Z"
-          fill="url(#sidebar-wave-grad)"
-        />
-        <path
-          d="M-10 85 C 55 145, 130 105, 225 185"
-          stroke="#60a5fa"
-          strokeOpacity="0.28"
-          strokeWidth="1"
-        />
-        <path
-          d="M-10 112 C 60 175, 145 140, 225 220"
-          stroke="#3b82f6"
-          strokeOpacity="0.2"
-          strokeWidth="0.9"
-        />
-        <path
-          d="M-15 155 C 45 205, 130 190, 215 265"
-          stroke="#2563eb"
-          strokeOpacity="0.16"
-          strokeWidth="0.8"
-        />
-      </svg>
+        {collapsed ? (
+          <ChevronRight className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronLeft className="h-3.5 w-3.5" />
+        )}
+      </button>
+      {/* Subtle lower-left flowing sapphire wave accent clipped cleanly inside sidebar */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+        <svg
+          viewBox="0 0 220 280"
+          fill="none"
+          className="sidebar-wave-alive absolute inset-x-0 bottom-14 w-full opacity-55"
+        >
+          <defs>
+            <linearGradient id="sidebar-wave-grad" x1="0" y1="0" x2="220" y2="240" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#1d4ed8" stopOpacity="0.08" />
+              <stop offset="45%" stopColor="#3b82f6" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#1e3a8a" stopOpacity="0.0" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M-20 40 C 35 120, 120 75, 220 155 C 155 150, 75 180, -20 130 Z"
+            fill="url(#sidebar-wave-grad)"
+          />
+          <path
+            d="M-10 85 C 55 145, 130 105, 225 185"
+            stroke="#60a5fa"
+            strokeOpacity="0.28"
+            strokeWidth="1"
+          />
+          <path
+            d="M-10 112 C 60 175, 145 140, 225 220"
+            stroke="#3b82f6"
+            strokeOpacity="0.2"
+            strokeWidth="0.9"
+          />
+          <path
+            d="M-15 155 C 45 205, 130 190, 215 265"
+            stroke="#2563eb"
+            strokeOpacity="0.16"
+            strokeWidth="0.8"
+          />
+        </svg>
+      </div>
 
       {/* Brand header */}
       <div className="relative z-10 flex items-center justify-between px-4 pt-5 pb-4">
@@ -257,15 +280,44 @@ export function Sidebar({
             onClick={onToggleCollapse}
             aria-label="Collapse sidebar"
             title="Collapse sidebar"
-            className="absolute right-2 top-3 rounded-md p-1 text-slate-600 opacity-0 hover:bg-slate-800/60 hover:text-slate-300 focus:opacity-100 hover:opacity-100 transition-opacity"
+            className="absolute right-2 top-3 rounded-md p-1 text-slate-400 hover:bg-slate-800/70 hover:text-white transition-colors"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {collapsed && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+            className="sr-only"
+          >
+            <PanelLeftOpen className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
 
       {/* Primary navigation list matching reference */}
       <nav className="relative z-10 flex flex-col gap-1 px-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            onGoHome();
+            setActiveSection('none');
+          }}
+          aria-label="Home screen"
+          title="Home screen"
+          className={`flex h-9 items-center gap-2.5 rounded-xl transition-colors whitespace-nowrap ${
+            homeActive
+              ? 'bg-blue-500/18 text-blue-100 border border-blue-400/25'
+              : 'text-slate-300 hover:bg-slate-800/40 hover:text-white border border-transparent'
+          } ${collapsed ? 'justify-center px-0' : 'px-3 text-[13px] font-medium'}`}
+        >
+          <Home className="h-4 w-4 shrink-0 text-blue-300" />
+          {!collapsed && <span>Home</span>}
+        </button>
+
         <button
           type="button"
           onClick={() => {

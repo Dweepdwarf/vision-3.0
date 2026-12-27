@@ -55,10 +55,133 @@ export async function listAudioInputDevices(): Promise<AudioInputDeviceInfo[]> {
   }
 }
 
+export interface NoiseGateSample {
+  rms: number;
+  mid: number;
+  low: number;
+  high: number;
+  intensity: number;
+  nowMs: number;
+  sensitivity: number;
+  echoGuardActive: boolean;
+}
+
+export interface NoiseGateResult {
+  voiceActive: boolean;
+  speechOnset: boolean;
+  noiseFloor: number;
+  threshold: number;
+  sustainedMs: number;
+}
+
 /**
- * Real Web Audio microphone monitor with AnalyserNode FFT amplitude metering,
- * RMS energy calculation, voice activity detection (VAD), and rising-edge
- * speech onset detection for genuine barge-in and particle reactivity.
+ * Adaptive noise-gate and sustained speech-onset detector.
+ * - Continuously tracks quiet room ambient noise floor.
+ * - Requires sustained energy before firing speechOnset (120 ms idle, 550 ms while VISION speaks).
+ * - While echoGuardActive (VISION speaking aloud), also requires vocal mid-band dominance so
+ *   small ambient voices, coughs, clicks, fan hum, and taps cannot falsely interrupt VISION.
+ */
+export class NoiseGateTracker {
+  private noiseFloor = 0.015;
+  private aboveSinceMs: number | null = null;
+  private lastAboveMs = 0;
+  private lastOnsetMs = -Infinity;
+  private wasVoiceActive = false;
+  private onsetCooldownMs: number;
+
+  constructor(onsetCooldownMs = 450) {
+    this.onsetCooldownMs = Math.max(150, Math.min(3000, onsetCooldownMs));
+  }
+
+  public setOnsetCooldownMs(ms: number): void {
+    this.onsetCooldownMs = Math.max(150, Math.min(3000, ms));
+  }
+
+  public getNoiseFloor(): number {
+    return this.noiseFloor;
+  }
+
+  public reset(): void {
+    this.noiseFloor = 0.015;
+    this.aboveSinceMs = null;
+    this.lastAboveMs = 0;
+    this.lastOnsetMs = -Infinity;
+    this.wasVoiceActive = false;
+  }
+
+  public update(sample: NoiseGateSample): NoiseGateResult {
+    const sens = Math.max(0.1, Math.min(1.0, Number.isFinite(sample.sensitivity) ? sample.sensitivity : 0.65));
+
+    // Adapt ambient noise floor slowly upward on quiet frames and faster downward when quieter
+    const floorCap = Math.max(0.12, this.noiseFloor * 2.1);
+    if (sample.rms < this.noiseFloor) {
+      this.noiseFloor = this.noiseFloor * 0.85 + sample.rms * 0.15;
+    } else if (sample.rms < floorCap && !sample.echoGuardActive) {
+      this.noiseFloor = this.noiseFloor * 0.985 + sample.rms * 0.015;
+    }
+    this.noiseFloor = Math.max(0.005, Math.min(0.18, this.noiseFloor));
+
+    const baseThreshold = 0.05 + (1 - sens) * 0.16;
+    const idleThreshold = Math.max(baseThreshold, this.noiseFloor * 3.0);
+    const echoThreshold = Math.max(0.42, baseThreshold * 3.8, this.noiseFloor * 5.0);
+    const threshold = sample.echoGuardActive ? echoThreshold : idleThreshold;
+
+    const passesEnergy = sample.rms >= threshold || sample.intensity >= threshold * 1.15;
+    // During TTS playback require clear vocal mid-band energy (rejects rumble, clicks, hiss)
+    const passesVocalBand = !sample.echoGuardActive
+      ? sample.mid >= sample.high * 0.45 || sample.rms >= threshold * 1.35
+      : sample.mid >= 0.16 && sample.mid >= sample.high * 0.9 && sample.mid >= sample.low * 0.65;
+
+    const voiceActive = passesEnergy && passesVocalBand;
+
+    const holdMs = sample.echoGuardActive ? 550 : 120;
+    const cooldownMs = sample.echoGuardActive ? Math.max(900, this.onsetCooldownMs) : this.onsetCooldownMs;
+    const graceDropMs = sample.echoGuardActive ? 90 : 50;
+
+    let sustainedMs = 0;
+    let speechOnset = false;
+
+    if (voiceActive) {
+      if (this.aboveSinceMs === null) {
+        this.aboveSinceMs = sample.nowMs;
+      }
+      this.lastAboveMs = sample.nowMs;
+      sustainedMs = Math.max(0, sample.nowMs - this.aboveSinceMs);
+
+      if (
+        sustainedMs >= holdMs &&
+        (!this.wasVoiceActive || sample.echoGuardActive) &&
+        sample.nowMs - this.lastOnsetMs >= cooldownMs
+      ) {
+        speechOnset = true;
+        this.lastOnsetMs = sample.nowMs;
+        this.aboveSinceMs = null;
+      }
+      this.wasVoiceActive = true;
+    } else {
+      // Allow tiny syllable dips without resetting sustained hold timer
+      if (this.aboveSinceMs !== null && sample.nowMs - this.lastAboveMs > graceDropMs) {
+        this.aboveSinceMs = null;
+        this.wasVoiceActive = false;
+      } else if (this.aboveSinceMs === null) {
+        this.wasVoiceActive = false;
+      }
+    }
+
+    return {
+      voiceActive,
+      speechOnset,
+      noiseFloor: this.noiseFloor,
+      threshold,
+      sustainedMs,
+    };
+  }
+}
+
+/**
+ * Real Web Audio microphone monitor with WebRTC noise suppression,
+ * voice-band BiquadFilter noise cancellation (120Hz–3600Hz), adaptive noise-floor
+ * gating, and sustained speech-onset detection for genuine barge-in and sphere reactivity.
  *
  * Zero random numbers, zero fake timers pretending to be audio.
  */
@@ -66,16 +189,16 @@ export class MicrophoneMonitor {
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private highpassNode: BiquadFilterNode | null = null;
+  private lowpassNode: BiquadFilterNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqBuf: Uint8Array<ArrayBuffer> | null = null;
   private timeBuf: Uint8Array<ArrayBuffer> | null = null;
   private active = false;
   private echoGuardActive = false;
   private sensitivity = 0.65;
-  private onsetCooldownMs = 450;
-  private lastOnsetAt = 0;
+  private noiseGate = new NoiseGateTracker(450);
   private lastVoiceActiveAt = 0;
-  private wasVoiceActive = false;
   private permissionState: MicPermissionState = 'unknown';
   private callbacks: MicrophoneMonitorCallbacks = {};
 
@@ -88,11 +211,15 @@ export class MicrophoneMonitor {
   }
 
   /**
-   * When VISION is speaking aloud, raise the barge-in threshold so speaker echo
-   * does not immediately interrupt VISION, while intentional louder user speech still can.
+   * When VISION is speaking aloud, engage strict noise-gated echo guard (higher vocal
+   * threshold + 550ms sustained hold) so small ambient sounds never interrupt VISION.
    */
   public setEchoGuard(active: boolean): void {
     this.echoGuardActive = active;
+  }
+
+  public getNoiseFloor(): number {
+    return this.noiseGate.getNoiseFloor();
   }
 
   public isActive(): boolean {
@@ -115,13 +242,14 @@ export class MicrophoneMonitor {
 
     this.setSensitivity(options.sensitivity ?? this.sensitivity);
     if (typeof options.onsetCooldownMs === 'number') {
-      this.onsetCooldownMs = Math.max(150, Math.min(3000, options.onsetCooldownMs));
+      this.noiseGate.setOnsetCooldownMs(options.onsetCooldownMs);
     }
 
     const audioConstraints: MediaTrackConstraints = {
       echoCancellation: options.echoCancellation !== false,
       noiseSuppression: options.noiseSuppression !== false,
       autoGainControl: options.autoGainControl !== false,
+      channelCount: { ideal: 1 },
     };
     if (options.deviceId && options.deviceId !== 'default') {
       audioConstraints.deviceId = { ideal: options.deviceId };
@@ -146,19 +274,35 @@ export class MicrophoneMonitor {
       }
 
       const source = ctx.createMediaStreamSource(stream);
+      // Voice-band noise cancellation filter chain: removes AC/fan rumble & high-frequency hiss
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 120;
+      highpass.Q.value = 0.7;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 3600;
+      lowpass.Q.value = 0.7;
+
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.68;
-      source.connect(analyser);
+      analyser.smoothingTimeConstant = 0.72;
+
+      source.connect(highpass);
+      highpass.connect(lowpass);
+      lowpass.connect(analyser);
 
       this.stream = stream;
       this.audioCtx = ctx;
       this.sourceNode = source;
+      this.highpassNode = highpass;
+      this.lowpassNode = lowpass;
       this.analyser = analyser;
       this.freqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       this.timeBuf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
       this.active = true;
-      this.wasVoiceActive = false;
+      this.noiseGate.reset();
       this.lastVoiceActiveAt = 0;
       this.permissionState = 'granted';
       return { ok: true, permissionState: 'granted' };
@@ -213,23 +357,23 @@ export class MicrophoneMonitor {
     const high = bandAvg(Math.floor(n * 0.52), n);
     const intensity = Math.min(1, rms * 0.72 + mid * 0.28);
 
-    // Lower sensitivity -> higher threshold; echo guard raises threshold during TTS playback
-    const baseThreshold = 0.035 + (1 - this.sensitivity) * 0.14;
-    const threshold = this.echoGuardActive ? Math.max(0.24, baseThreshold * 2.6) : baseThreshold;
-    const voiceActive = rms >= threshold || intensity >= threshold * 1.15;
-
     const now = Date.now();
-    let speechOnset = false;
-    if (voiceActive) {
-      this.lastVoiceActiveAt = now;
-      if (!this.wasVoiceActive && now - this.lastOnsetAt >= this.onsetCooldownMs) {
-        speechOnset = true;
-        this.lastOnsetAt = now;
-      }
-    }
-    this.wasVoiceActive = voiceActive;
+    const gate = this.noiseGate.update({
+      rms,
+      mid,
+      low,
+      high,
+      intensity,
+      nowMs: now,
+      sensitivity: this.sensitivity,
+      echoGuardActive: this.echoGuardActive,
+    });
 
-    const silenceMs = voiceActive || this.lastVoiceActiveAt === 0 ? 0 : now - this.lastVoiceActiveAt;
+    if (gate.voiceActive) {
+      this.lastVoiceActiveAt = now;
+    }
+    const silenceMs =
+      gate.voiceActive || this.lastVoiceActiveAt === 0 ? 0 : now - this.lastVoiceActiveAt;
 
     const frame: AudioMetricsFrame = {
       rms,
@@ -238,13 +382,13 @@ export class MicrophoneMonitor {
       mid,
       high,
       intensity,
-      voiceActive,
-      speechOnset,
+      voiceActive: gate.voiceActive,
+      speechOnset: gate.speechOnset,
       silenceMs,
       source: 'mic',
     };
 
-    if (speechOnset) {
+    if (gate.speechOnset) {
       this.callbacks.onSpeechOnset?.(frame);
     }
 
@@ -253,7 +397,7 @@ export class MicrophoneMonitor {
 
   public stop(): void {
     this.active = false;
-    this.wasVoiceActive = false;
+    this.noiseGate.reset();
     this.lastVoiceActiveAt = 0;
 
     if (this.sourceNode) {
@@ -263,6 +407,24 @@ export class MicrophoneMonitor {
         // ignore
       }
       this.sourceNode = null;
+    }
+
+    if (this.highpassNode) {
+      try {
+        this.highpassNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.highpassNode = null;
+    }
+
+    if (this.lowpassNode) {
+      try {
+        this.lowpassNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.lowpassNode = null;
     }
 
     if (this.analyser) {

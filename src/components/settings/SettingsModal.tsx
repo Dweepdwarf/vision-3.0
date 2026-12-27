@@ -26,6 +26,7 @@ import type {
   BookmarkItem,
   ColorPresetId,
   DisintegrationMode,
+  ElevenLabsServiceStatus,
   EmotionId,
   EngineTelemetry,
   HistoryItem,
@@ -41,6 +42,7 @@ import type {
   SecretProviderId,
   SettingsCategory,
   SpherePalette,
+  TtsEngineId,
   VisionSettings,
 } from '../../types/vision';
 import { COLOR_PRESET_LIST, COLOR_PRESETS } from '../../engine/colorEngine';
@@ -107,6 +109,12 @@ interface SettingsModalProps {
   onUnloadKokoro?: () => Promise<void>;
   onPreviewVoice?: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
   onStopPreview?: () => void;
+  elevenLabsStatus?: ElevenLabsServiceStatus | null;
+  onRefreshElevenLabsStatus?: () => Promise<void>;
+  onPreviewElevenLabs?: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
+  activeTtsEngine?: TtsEngineId | null;
+  ttsFallbackNotice?: string | null;
+  onResetTtsBreakers?: () => void;
   onClearAllChats?: () => void;
 }
 
@@ -174,6 +182,12 @@ export function SettingsModal({
   onUnloadKokoro,
   onPreviewVoice,
   onStopPreview,
+  elevenLabsStatus = null,
+  onRefreshElevenLabsStatus,
+  onPreviewElevenLabs,
+  activeTtsEngine = null,
+  ttsFallbackNotice = null,
+  onResetTtsBreakers,
   onClearAllChats,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
@@ -465,6 +479,13 @@ export function SettingsModal({
                   (async () => ({ ok: false, error: 'Voice preview handler unavailable.' }))
                 }
                 onStopPreview={() => onStopPreview?.()}
+                elevenLabsStatus={elevenLabsStatus}
+                onRefreshElevenLabsStatus={onRefreshElevenLabsStatus}
+                onPreviewElevenLabs={onPreviewElevenLabs}
+                activeTtsEngine={activeTtsEngine}
+                ttsFallbackNotice={ttsFallbackNotice}
+                onResetTtsBreakers={onResetTtsBreakers}
+                onOpenSecrets={() => setCategory('secrets')}
               />
             )}
 
@@ -1412,27 +1433,12 @@ export function SettingsModal({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="space-y-1.5 text-xs">
+                  <div className="space-y-1.5 text-xs">
                     <span className="text-slate-300">Default search engine</span>
-                    <select
-                      value={settings.browser.searchEngine}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          browser: {
-                            ...p.browser,
-                            searchEngine: e.target.value as VisionSettings['browser']['searchEngine'],
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      <option value="google">Google</option>
-                      <option value="duckduckgo">DuckDuckGo</option>
-                      <option value="bing">Bing</option>
-                      <option value="brave">Brave Search</option>
-                    </select>
-                  </label>
+                    <div className="flex h-9 w-full items-center rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-200">
+                      Google (permanent)
+                    </div>
+                  </div>
 
                   <div className="space-y-1.5 text-xs">
                     <span className="text-slate-300">Search API (AI Search / Preview)</span>
@@ -1443,11 +1449,11 @@ export function SettingsModal({
                 </div>
 
                 <div className="rounded-lg border border-slate-500/14 bg-[#080d18] px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-400">
-                  Google is set as the default search engine and works with zero API key inside embedded Chromium
-                  (<code className="font-mono-tabular text-slate-300">npm run desktop</code>). In web preview,
+                  Google is permanently locked as the browser search engine and works with zero API key inside embedded
+                  Chromium (<code className="font-mono-tabular text-slate-300">npm run desktop</code>). In web preview,
                   optional <strong className="text-slate-200">Serper</strong> or{' '}
                   <strong className="text-slate-200">Brave Search</strong> keys enable direct Google/vertical API
-                  results; otherwise VISION uses live DuckDuckGo and Wikipedia results while preserving the Google URL.
+                  results; otherwise VISION uses live DuckDuckGo and Wikipedia results while keeping Google Search URLs.
                 </div>
 
                 <div className="space-y-2">

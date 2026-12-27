@@ -460,7 +460,7 @@ export function BrowserPanel({
       onHome(activeTab.id);
       return;
     }
-    onNavigateTab(activeTab.id, normalizeBrowserInput(target, browserSettings.searchEngine));
+    onNavigateTab(activeTab.id, normalizeBrowserInput(target, 'google'));
   };
 
   const toggleFindBar = () => {
@@ -632,7 +632,7 @@ export function BrowserPanel({
                 const picked = suggestions[suggestIdx];
                 setAddressValue(picked);
                 setSuggestOpen(false);
-                onNavigateTab(activeTab.id, normalizeBrowserInput(picked, browserSettings.searchEngine));
+                onNavigateTab(activeTab.id, normalizeBrowserInput(picked, 'google'));
               }
             }}
             onBlur={(e) => {
@@ -640,7 +640,7 @@ export function BrowserPanel({
               e.currentTarget.scrollLeft = 0;
               window.setTimeout(() => setSuggestOpen(false), 140);
             }}
-            placeholder={`Search ${browserSettings.searchEngine === 'google' ? 'Google' : browserSettings.searchEngine} or enter URL`}
+            placeholder="Search Google or enter URL"
             aria-label="Browser address bar"
             autoComplete="off"
             className="h-8 w-full rounded-full border border-slate-500/22 bg-[#04070d] pl-7 pr-2.5 font-mono-tabular text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-blue-400/50"
@@ -661,7 +661,7 @@ export function BrowserPanel({
                       setSuggestOpen(false);
                       onNavigateTab(
                         activeTab.id,
-                        normalizeBrowserInput(item, browserSettings.searchEngine),
+                        normalizeBrowserInput(item, 'google'),
                       );
                     }}
                     className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] transition-colors ${

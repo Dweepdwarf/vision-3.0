@@ -1,4 +1,12 @@
-import type { BookmarkItem, KokoroVoiceEntry, VisionSettings } from '../types/vision';
+import type {
+  BookmarkItem,
+  DualTtsSettings,
+  ElevenLabsSettings,
+  ElevenLabsVoiceEntry,
+  KokoroVoiceEntry,
+  VisionSettings,
+  VisualSettings,
+} from '../types/vision';
 import { COLOR_PRESETS } from '../engine/colorEngine';
 
 // Official verified hexgrad/Kokoro-82M voice catalog (mirrors server/kokoro.ts).
@@ -105,6 +113,86 @@ export const VERIFIED_KOKORO_VOICES: KokoroVoiceEntry[] = [
   },
 ];
 
+export const VERIFIED_ELEVENLABS_VOICES: ElevenLabsVoiceEntry[] = [
+  {
+    id: 'JBFqnCBsd6RMkjVDRZzb',
+    name: 'George (Warm British Male)',
+    category: 'premade',
+    accent: 'British English',
+    gender: 'male',
+    description: 'Warm, mature British storyteller voice (recommended for VISION).',
+    source: 'verified_catalog',
+  },
+  {
+    id: 'onwK4e9ZLuTAKqWW03F9',
+    name: 'Daniel (Deep British Male)',
+    category: 'premade',
+    accent: 'British English',
+    gender: 'male',
+    description: 'Authoritative, calm British presenter voice.',
+    source: 'verified_catalog',
+  },
+  {
+    id: 'nPczCjzI2devNBz1zQrb',
+    name: 'Brian (Deep American Male)',
+    category: 'premade',
+    accent: 'American English',
+    gender: 'male',
+    description: 'Resonant, composed American narrator voice.',
+    source: 'verified_catalog',
+  },
+  {
+    id: 'cjVigY5qzO86Huf0OWal',
+    name: 'Eric (Smooth American Male)',
+    category: 'premade',
+    accent: 'American English',
+    gender: 'male',
+    description: 'Friendly, articulate American conversational voice.',
+    source: 'verified_catalog',
+  },
+  {
+    id: 'EXAVITQu4vr4xnSDxMaL',
+    name: 'Sarah (Soft American Female)',
+    category: 'premade',
+    accent: 'American English',
+    gender: 'female',
+    description: 'Clear, composed, warm female voice.',
+    source: 'verified_catalog',
+  },
+  {
+    id: 'pFZP5JQG7iQjIQuC4Bku',
+    name: 'Lily (British Female)',
+    category: 'premade',
+    accent: 'British English',
+    gender: 'female',
+    description: 'Refined, expressive British female voice.',
+    source: 'verified_catalog',
+  },
+];
+
+export const DEFAULT_ELEVENLABS_SETTINGS: ElevenLabsSettings = {
+  voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+  voiceName: 'George (Warm British Male)',
+  modelId: 'eleven_multilingual_v2',
+  speed: 1.0,
+  stability: 0.5,
+  similarityBoost: 0.75,
+  style: 0.15,
+};
+
+export const DEFAULT_DUAL_TTS_SETTINGS: DualTtsSettings = {
+  primary: 'kokoro',
+  fallback: 'elevenlabs',
+  cooldownSec: 45,
+};
+
+export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
+  mode: 'auto',
+  showLabels: true,
+  defaultSpeed: 1.0,
+  preferAiPlanner: true,
+};
+
 export const DEFAULT_SETTINGS: VisionSettings = {
   general: {
     startupMode: 'workspace',
@@ -183,7 +271,7 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     autoListenAfterResponse: true,
     silenceTimeoutMs: 1800,
     voiceAcknowledgement: true,
-    defaultVoiceMigrationVersion: 5,
+    defaultVoiceMigrationVersion: 6,
     noiseSuppression: true,
     echoCancellation: true,
     autoGainControl: true,
@@ -228,6 +316,8 @@ export const DEFAULT_SETTINGS: VisionSettings = {
       autoDetectScript: true,
       serviceUrl: 'http://127.0.0.1:8880',
     },
+    elevenlabs: { ...DEFAULT_ELEVENLABS_SETTINGS },
+    dualTts: { ...DEFAULT_DUAL_TTS_SETTINGS },
   },
   ai: {
     defaultProvider: 'openrouter',
@@ -328,6 +418,7 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     allowPopups: false,
     downloadLocation: 'Downloads',
   },
+  visual: { ...DEFAULT_VISUAL_SETTINGS },
   identity: {
     shape: 'atomic_core',
     colorProfile: 'violet_blue',

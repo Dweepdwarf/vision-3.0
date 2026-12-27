@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, MessageSquare, Minus, ShieldAlert, Square, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Globe, MessageSquare, Minus, ShieldAlert, Square, X } from 'lucide-react';
 import type {
   AIProviderId,
   AISearchResult,
@@ -17,6 +17,7 @@ import type {
   DeepResearchReport,
   DeepResearchSubtopic,
   DisintegrationMode,
+  ElevenLabsServiceStatus,
   EmotionId,
   EmotionWeight,
   EngineTelemetry,
@@ -37,6 +38,7 @@ import type {
   SearchSourceItem,
   SecretProviderId,
   SettingsCategory,
+  TtsEngineId,
   VisionSettings,
   WakeListenerState,
   WorkspaceMode,
@@ -55,8 +57,11 @@ import {
 } from './engine/browser';
 import {
   DEFAULT_BOOKMARKS,
+  DEFAULT_DUAL_TTS_SETTINGS,
+  DEFAULT_ELEVENLABS_SETTINGS,
   DEFAULT_IDENTITY_PREFERENCE,
   DEFAULT_SETTINGS,
+  DEFAULT_VISUAL_SETTINGS,
   NVIDIA_DEFAULT_MODELS,
   OPENROUTER_DEFAULT_MODELS,
   STORAGE_KEYS,
@@ -86,15 +91,25 @@ import {
   isSafeHttpUrl,
   normalizeBrowserInput,
 } from './utils/urlSecurity';
+import {
+  buildStructuredPlanForTopic,
+  detectVisualControlCommand,
+  extractExplanationSubject,
+  shouldAutoVisualize,
+  validateVisualPlan,
+  type ProjectedVisualLabel,
+  type VisualMode,
+  type VisualPlaybackSnapshot,
+} from './engine/visual';
 import type { AtomicEngineState } from './engine/AtomicParticleEngine';
 import { Sidebar } from './components/Sidebar';
 import { CenterWorkspace } from './components/CenterWorkspace';
 import { BrowserPanel } from './components/BrowserPanel';
 import type { IntelligenceTabMode } from './components/SearchIntelligencePanel';
-import { LiveChatCorner } from './components/LiveChatCorner';
 import { ChatCornerWorkspace } from './components/ChatCornerWorkspace';
 import { SettingsModal } from './components/settings/SettingsModal';
 import {
+  DualTtsManager,
   KokoroAudioPlayer,
   LocalSpeechRecognizer,
   MicrophoneMonitor,
@@ -191,6 +206,14 @@ export default function App() {
           ...DEFAULT_SETTINGS.voice,
           ...saved.voice,
           kokoro: rawKokoro,
+          elevenlabs: {
+            ...DEFAULT_ELEVENLABS_SETTINGS,
+            ...saved.voice?.elevenlabs,
+          },
+          dualTts: {
+            ...DEFAULT_DUAL_TTS_SETTINGS,
+            ...saved.voice?.dualTts,
+          },
           audioAnimation: {
             ...DEFAULT_SETTINGS.voice.audioAnimation,
             ...saved.voice?.audioAnimation,
@@ -210,6 +233,16 @@ export default function App() {
           mergedVoice.inactivityTimeoutSec = 0;
           mergedVoice.wakeWordEnabled = true;
           mergedVoice.defaultVoiceMigrationVersion = 5;
+        }
+        // Non-destructive v6 migration: always auto-speak responses & enable full noise cancellation
+        if ((saved.voice?.defaultVoiceMigrationVersion ?? 0) < 6) {
+          mergedVoice.autoSpeak = true;
+          mergedVoice.muted = false;
+          mergedVoice.noiseSuppression = true;
+          mergedVoice.echoCancellation = true;
+          mergedVoice.autoGainControl = true;
+          mergedVoice.voiceAcknowledgement = true;
+          mergedVoice.defaultVoiceMigrationVersion = 6;
         }
         return mergedVoice;
       })(),
@@ -260,7 +293,16 @@ export default function App() {
         }
         return mergedAi;
       })(),
-      browser: { ...DEFAULT_SETTINGS.browser, ...saved.browser, renderMode: 'iframe' },
+      browser: {
+        ...DEFAULT_SETTINGS.browser,
+        ...saved.browser,
+        searchEngine: 'google',
+        renderMode: 'iframe',
+      },
+      visual: {
+        ...DEFAULT_VISUAL_SETTINGS,
+        ...saved.visual,
+      },
     };
   });
 
@@ -293,7 +335,13 @@ export default function App() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [browserFullscreen, setBrowserFullscreen] = useState(false);
+  const [browserPanelOpen, setBrowserPanelOpen] = useState(true);
+  const [isResizingBrowser, setIsResizingBrowser] = useState(false);
   const [mobilePane, setMobilePane] = useState<'workspace' | 'browser'>('workspace');
+  const stageRowRef = useRef<HTMLDivElement | null>(null);
+  const browserResizeDraggedRef = useRef(false);
+  const standbyTimerRef = useRef<number | null>(null);
+  const standbyPhase2TimerRef = useRef<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('general');
   const [showThread, setShowThread] = useState(false);
@@ -382,18 +430,25 @@ export default function App() {
     voiceFsmRef.current!.getSnapshot(),
   );
   const [kokoroStatus, setKokoroStatus] = useState<KokoroServiceStatus | null>(null);
+  const [elevenLabsStatus, setElevenLabsStatus] = useState<ElevenLabsServiceStatus | null>(null);
+  const [activeTtsEngine, setActiveTtsEngine] = useState<TtsEngineId | null>(null);
+  const [ttsFallbackNotice, setTtsFallbackNotice] = useState<string | null>(null);
+  const dualTtsManagerRef = useRef<DualTtsManager>(new DualTtsManager({ failureThreshold: 2 }));
+  const [visualSnapshot, setVisualSnapshot] = useState<VisualPlaybackSnapshot | null>(null);
+  const [visualLabels, setVisualLabels] = useState<ProjectedVisualLabel[]>([]);
   const [localSttStatus, setLocalSttStatus] = useState<LocalSttStatus | null>(null);
   const [bridgeConfig, setBridgeConfig] = useState<KokoroBridgeConfigSummary | null>(null);
   const [speechPhase, setSpeechPhase] = useState<'idle' | 'generating' | 'playing'>('idle');
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const [wakeListenerState, setWakeListenerState] = useState<WakeListenerState>('stopped');
   const [micLevel, setMicLevel] = useState(0);
-  const [liveChatOpen, setLiveChatOpen] = useState(true);
   const localSttStatusRef = useRef<LocalSttStatus | null>(null);
   localSttStatusRef.current = localSttStatus;
   const activeVoiceTurnIdRef = useRef<number>(0);
   const activeSpokenTextRef = useRef<string>('');
   const manualMicMutedRef = useRef<boolean>(false);
+  const isPlayingAckRef = useRef<boolean>(false);
   const lastInterruptAtRef = useRef<number>(0);
   const speechPhaseRef = useRef<'idle' | 'generating' | 'playing'>('idle');
   speechPhaseRef.current = speechPhase;
@@ -815,6 +870,40 @@ export default function App() {
   const kokoroReady = kokoroStatus?.status === 'ready';
   const kokoroStatusRef = useRef(kokoroStatus);
   kokoroStatusRef.current = kokoroStatus;
+  const elevenLabsReady = elevenLabsStatus?.status === 'ready';
+  const elevenLabsStatusRef = useRef(elevenLabsStatus);
+  elevenLabsStatusRef.current = elevenLabsStatus;
+  const anyTtsReady = useMemo(() => {
+    const dual = settings.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS;
+    const allowed: TtsEngineId[] = [dual.primary];
+    if (dual.fallback !== 'disabled' && dual.fallback !== dual.primary) {
+      allowed.push(dual.fallback);
+    }
+    return allowed.some((eng) => (eng === 'elevenlabs' ? elevenLabsReady : kokoroReady));
+  }, [settings.voice.dualTts, elevenLabsReady, kokoroReady]);
+
+  const activeTtsEngineLabel = useMemo(() => {
+    if (activeTtsEngine === 'elevenlabs') return 'ElevenLabs';
+    if (activeTtsEngine === 'kokoro') return 'Kokoro-82M';
+    const primary = settings.voice.dualTts?.primary ?? DEFAULT_DUAL_TTS_SETTINGS.primary;
+    return primary === 'elevenlabs' ? 'ElevenLabs' : 'Kokoro-82M';
+  }, [activeTtsEngine, settings.voice.dualTts?.primary]);
+
+  // Persistent lightweight gesture unlock so auto-spoken TTS never gets silently blocked
+  // after tab switches or suspended AudioContext transitions.
+  useEffect(() => {
+    const unlockAudio = () => {
+      audioPlayerRef.current?.unlockIfNeeded();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    window.addEventListener('touchstart', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+      window.removeEventListener('touchstart', unlockAudio);
+    };
+  }, []);
 
   const refreshKokoroStatus = useCallback(async () => {
     try {
@@ -948,19 +1037,49 @@ export default function App() {
     }
   }, [refreshLocalSttStatus]);
 
-  // Fetch initial Kokoro status, local offline STT status & bridge config once on mount
+  const refreshElevenLabsStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/voice/elevenlabs/status');
+      if (resp.ok) {
+        const data = (await resp.json()) as ElevenLabsServiceStatus;
+        setElevenLabsStatus(data);
+      }
+    } catch {
+      // Keep previous status honestly
+    }
+  }, []);
+
+  // Fetch initial Kokoro, ElevenLabs, local offline STT status & bridge config once on mount
   useEffect(() => {
     void refreshKokoroStatus();
+    void refreshElevenLabsStatus();
     void refreshLocalSttStatus();
     void refreshBridgeConfig();
-  }, [refreshKokoroStatus, refreshLocalSttStatus, refreshBridgeConfig]);
+  }, [refreshKokoroStatus, refreshElevenLabsStatus, refreshLocalSttStatus, refreshBridgeConfig]);
 
-  // Clear stale TTS notice once Kokoro reports ready
+  // Smoothly sample active visual explanation snapshot & 3D-projected labels only when active
   useEffect(() => {
-    if (kokoroStatus?.status === 'ready') {
+    if (!visualSnapshot?.active) return;
+    const id = window.setInterval(() => {
+      const eng = particleEngineRef.current;
+      if (!eng) return;
+      const snap = eng.getVisualSnapshot();
+      setVisualSnapshot(snap);
+      if (snap.active) {
+        setVisualLabels(eng.getProjectedVisualLabels());
+      } else {
+        setVisualLabels([]);
+      }
+    }, 140);
+    return () => window.clearInterval(id);
+  }, [visualSnapshot?.active]);
+
+  // Clear stale TTS notice once an allowed TTS engine reports ready
+  useEffect(() => {
+    if (anyTtsReady) {
       setTtsNotice(null);
     }
-  }, [kokoroStatus?.status]);
+  }, [anyTtsReady]);
 
   // Poll status while Voice settings are open, model is loading/downloading, or speech is generating
   useEffect(() => {
@@ -1129,17 +1248,41 @@ export default function App() {
   );
 
   const formatKokoroUnavailableNotice = useCallback((): string => {
+    const cur = settingsRef.current;
+    const dual = cur.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS;
     const st = kokoroStatusRef.current;
-    if (!st || st.status === 'offline_service') {
-      return 'Kokoro is not working (local TTS service disconnected) — reply shown as text only.';
+    const el = elevenLabsStatusRef.current;
+
+    const kokoroReason =
+      !st || st.status === 'offline_service'
+        ? 'Kokoro local TTS disconnected'
+        : st.status === 'downloading' || st.status === 'loading'
+          ? 'Kokoro is still starting'
+          : st.status === 'error'
+            ? `Kokoro error: ${st.lastError || st.message}`
+            : 'Kokoro model unloaded';
+
+    const elReason =
+      !el || el.status === 'not_configured'
+        ? 'ElevenLabs API key not set'
+        : el.status === 'quota_exceeded'
+          ? 'ElevenLabs quota exceeded'
+          : el.status === 'unauthorized'
+            ? 'ElevenLabs API key rejected'
+            : el.status === 'error'
+              ? `ElevenLabs unreachable: ${el.lastError || el.message}`
+              : null;
+
+    if (dual.primary === 'elevenlabs' && dual.fallback === 'disabled') {
+      return `${elReason || 'ElevenLabs unavailable'} (fallback disabled) — reply shown as text only.`;
     }
-    if (st.status === 'downloading' || st.status === 'loading') {
-      return 'Kokoro is still starting — reply shown as text only.';
+    if (dual.primary === 'kokoro' && dual.fallback === 'disabled') {
+      return `${kokoroReason} (fallback disabled) — reply shown as text only.`;
     }
-    if (st.status === 'error') {
-      return `Kokoro is not working (${st.lastError || st.message}) — reply shown as text only.`;
+    if (elReason) {
+      return `${kokoroReason}; ${elReason} — reply shown as text only.`;
     }
-    return 'Kokoro is not working (model unloaded) — reply shown as text only.';
+    return `${kokoroReason} — reply shown as text only.`;
   }, []);
 
   const resumeListeningOrAwake = useCallback(() => {
@@ -1180,6 +1323,8 @@ export default function App() {
         turnId?: number;
         emotion?: EmotionId;
         force?: boolean;
+        isAck?: boolean;
+        messageId?: string;
       },
     ): Promise<{ ok: boolean; error?: string }> => {
       const player = audioPlayerRef.current;
@@ -1193,21 +1338,11 @@ export default function App() {
         return { ok: false, error: 'Voice output is muted or disabled.' };
       }
 
-      // Honest non-blocking check: if Kokoro isn't ready, show notice and keep text + listening alive!
-      if (kokoroStatusRef.current?.status !== 'ready') {
-        const notice = formatKokoroUnavailableNotice();
-        setTtsNotice(notice);
-        setSpeechPhase('idle');
-        micMonitorRef.current?.setEchoGuard(false);
-        recognizerRef.current?.setEchoGuard(false);
-        if (opts?.turnId === undefined || activeVoiceTurnIdRef.current === opts.turnId) {
-          resumeListeningOrAwake();
-        }
-        return { ok: false, error: notice };
-      }
+      const dualCfg = cur.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS;
+      const elevenCfg = cur.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS;
 
-      // Duplicate-speech prevention guard
-      const dedupeKey = `${opts?.turnId ?? 'manual'}::${prepared}`;
+      // Duplicate-speech prevention guard (scoped by messageId so distinct short replies always speak)
+      const dedupeKey = `${opts?.turnId ?? 'manual'}::${opts?.messageId ?? (opts?.isAck ? 'ack' : 'msg')}::${prepared}`;
       if (!opts?.force && player.shouldSkipDuplicate(dedupeKey, 2500)) {
         return { ok: true };
       }
@@ -1216,6 +1351,27 @@ export default function App() {
       if (chunks.length === 0) return { ok: false, error: 'Nothing to speak.' };
 
       const gen = player.getCurrentGeneration();
+      const targetMsgId = opts?.messageId ?? null;
+      if (opts?.isAck) {
+        isPlayingAckRef.current = true;
+        // Keep speech recognizer echo-guarded throughout wake acknowledgment generation & playback
+        // so VISION never re-triggers or feeds its own "Yes?" back as a user command.
+        recognizerRef.current?.setEchoGuard(true);
+      }
+      if (targetMsgId) {
+        setSpeakingMessageId(targetMsgId);
+      }
+      if (typeof console !== 'undefined') {
+        console.info('[VISION TTS] routing', {
+          primary: dualCfg.primary,
+          fallback: dualCfg.fallback,
+          chunks: chunks.length,
+          chars: prepared.length,
+          isAck: Boolean(opts?.isAck),
+          messageId: targetMsgId,
+        });
+      }
+
       let lastError: string | undefined;
       let charOffset = 0;
       const totalChars = chunks.reduce((sum, c) => sum + c.length, 0);
@@ -1224,6 +1380,7 @@ export default function App() {
         onGeneratingStart: () => {
           if (player.getCurrentGeneration() !== gen) return;
           setSpeechPhase('generating');
+          if (targetMsgId) setSpeakingMessageId(targetMsgId);
           if (opts?.turnId === undefined || activeVoiceTurnIdRef.current === opts.turnId) {
             voiceFsmRef.current?.transition('RESPONDING', { lastError: null }, { force: true });
           }
@@ -1232,11 +1389,12 @@ export default function App() {
           if (player.getCurrentGeneration() !== gen) return;
           setTtsNotice(null);
           setSpeechPhase('playing');
+          if (targetMsgId) setSpeakingMessageId(targetMsgId);
           activeSpokenTextRef.current = prepared;
           micMonitorRef.current?.setEchoGuard(true);
-          // Keep recognizer open so "stop" and "go to sleep" always interrupt immediately;
-          // smart echo-suppression checks transcripts against activeSpokenTextRef.
-          recognizerRef.current?.setEchoGuard(false);
+          // Only keep recognizer echo-guarded during short wake ack ("Yes?");
+          // regular replies use acoustic/text echo filtering so users can say "stop".
+          recognizerRef.current?.setEchoGuard(Boolean(opts?.isAck));
           if (opts?.turnId === undefined || activeVoiceTurnIdRef.current === opts.turnId) {
             voiceFsmRef.current?.transition(
               'SPEAKING',
@@ -1251,61 +1409,150 @@ export default function App() {
         onPlaybackEnd: () => {
           if (player.getCurrentGeneration() !== gen) return;
           activeSpokenTextRef.current = '';
+          if (opts?.isAck) isPlayingAckRef.current = false;
           setSpeechPhase('idle');
+          if (targetMsgId) {
+            setSpeakingMessageId((prev) => (prev === targetMsgId ? null : prev));
+          }
           micMonitorRef.current?.setEchoGuard(false);
           recognizerRef.current?.setEchoGuard(false);
         },
         onMetrics: (frame) => {
           latestAudioMetricsRef.current = frame;
         },
+        onEngineUsed: (engine) => {
+          setActiveTtsEngine(engine);
+        },
         onLatency: (latencyMs) => {
           setKokoroStatus((prev) => (prev ? { ...prev, lastLatencyMs: latencyMs } : prev));
         },
         onError: (msg) => {
           lastError = msg;
-          activeSpokenTextRef.current = '';
-          setSpeechPhase('idle');
-          micMonitorRef.current?.setEchoGuard(false);
-          recognizerRef.current?.setEchoGuard(false);
-          // Non-blocking: show honest Kokoro error notice without killing listening or hiding text!
-          setTtsNotice(`Kokoro is not working (${msg}) — reply shown as text only.`);
-          if (opts?.turnId === undefined || activeVoiceTurnIdRef.current === opts.turnId) {
-            resumeListeningOrAwake();
-          }
         },
       });
 
       let allOk = true;
-      for (const chunk of chunks) {
-        if (player.getCurrentGeneration() !== gen) {
-          allOk = false;
-          break;
-        }
-        const resolved = resolveKokoroVoiceForText(chunk, cur.voice.kokoro);
-        const ok = await player.enqueue(
-          {
-            text: chunk,
-            voice: resolved.voice,
-            langCode: resolved.langCode,
-            speed: cur.voice.kokoro.speed,
-          },
-          { totalChars, charOffset, generation: gen },
-        );
-        charOffset += chunk.length;
-        if (!ok) {
-          allOk = false;
-          break;
-        }
-      }
+      try {
+        for (const chunk of chunks) {
+          if (player.getCurrentGeneration() !== gen) {
+            allOk = false;
+            break;
+          }
+          // Synchronize visual explanation scene transitions against the actual spoken narration chunk
+          particleEngineRef.current?.visualEngine.syncSpokenText(chunk);
 
-      if (player.getCurrentGeneration() === gen) {
-        activeSpokenTextRef.current = '';
-        setSpeechPhase('idle');
-        micMonitorRef.current?.setEchoGuard(false);
-        recognizerRef.current?.setEchoGuard(false);
+          const resolvedKokoro = resolveKokoroVoiceForText(chunk, cur.voice.kokoro);
+          const execResult = await dualTtsManagerRef.current.execute(dualCfg, async (engine) => {
+            if (player.getCurrentGeneration() !== gen) {
+              return { ok: false, error: 'Interrupted' };
+            }
+            if (engine === 'elevenlabs') {
+              const r = await player.trySpeakNow(
+                {
+                  text: chunk,
+                  voice: elevenCfg.voiceId,
+                  langCode: 'b',
+                  speed: elevenCfg.speed,
+                  engine: 'elevenlabs',
+                  endpoint: '/api/voice/elevenlabs/speak',
+                  payload: {
+                    text: chunk,
+                    voiceId: elevenCfg.voiceId,
+                    modelId: elevenCfg.modelId,
+                    speed: elevenCfg.speed,
+                    stability: elevenCfg.stability,
+                    similarityBoost: elevenCfg.similarityBoost,
+                    style: elevenCfg.style,
+                  },
+                },
+                gen,
+                { totalChars, charOffset },
+              );
+              return { ok: r.ok, error: r.error };
+            }
+            if (
+              dualCfg.fallback === 'elevenlabs' &&
+              kokoroStatusRef.current?.status === 'offline_service'
+            ) {
+              return { ok: false, error: 'local TTS service disconnected' };
+            }
+            const r = await player.trySpeakNow(
+              {
+                text: chunk,
+                voice: resolvedKokoro.voice,
+                langCode: resolvedKokoro.langCode,
+                speed: cur.voice.kokoro.speed,
+                engine: 'kokoro',
+                endpoint: '/api/voice/speak',
+                payload: {
+                  text: chunk,
+                  voice: resolvedKokoro.voice,
+                  langCode: resolvedKokoro.langCode,
+                  speed: cur.voice.kokoro.speed,
+                },
+              },
+              gen,
+              { totalChars, charOffset },
+            );
+            return { ok: r.ok, error: r.error };
+          });
+
+          charOffset += chunk.length;
+          if (execResult.ok) {
+            setActiveTtsEngine(execResult.engineUsed);
+            if (execResult.fallbackUsed && execResult.fallbackReason) {
+              setTtsFallbackNotice(execResult.fallbackReason);
+              setTtsNotice(execResult.fallbackReason);
+              if (typeof console !== 'undefined') {
+                console.info('[VISION TTS] fallback_used', {
+                  engineUsed: execResult.engineUsed,
+                  reason: execResult.fallbackReason,
+                });
+              }
+            } else {
+              setTtsFallbackNotice(null);
+              setTtsNotice(null);
+            }
+          } else {
+            if (player.getCurrentGeneration() !== gen) {
+              allOk = false;
+              break;
+            }
+            allOk = false;
+            lastError = execResult.error;
+            setTtsFallbackNotice(execResult.error ?? null);
+            setTtsNotice(
+              `${execResult.error ?? 'Speech synthesis unavailable.'} Reply shown as text.`,
+            );
+            if (typeof console !== 'undefined') {
+              console.warn('[VISION TTS] speak_failed', { error: execResult.error });
+            }
+            break;
+          }
+        }
+      } catch (err) {
+        allOk = false;
+        lastError = err instanceof Error ? err.message : 'Unexpected speech pipeline error.';
+        if (typeof console !== 'undefined') {
+          console.warn('[VISION TTS] speak_exception', { error: lastError });
+        }
+      } finally {
+        if (opts?.isAck) {
+          isPlayingAckRef.current = false;
+        }
+        if (player.getCurrentGeneration() === gen) {
+          activeSpokenTextRef.current = '';
+          setSpeechPhase('idle');
+          if (targetMsgId) {
+            setSpeakingMessageId((prev) => (prev === targetMsgId ? null : prev));
+          }
+          micMonitorRef.current?.setEchoGuard(false);
+          recognizerRef.current?.setEchoGuard(false);
+        }
       }
 
       if (
+        !opts?.isAck &&
         player.getCurrentGeneration() === gen &&
         (opts?.turnId === undefined || activeVoiceTurnIdRef.current === opts.turnId)
       ) {
@@ -1314,12 +1561,14 @@ export default function App() {
 
       return allOk ? { ok: true } : { ok: false, error: lastError };
     },
-    [formatKokoroUnavailableNotice, resumeListeningOrAwake],
+    [resumeListeningOrAwake],
   );
 
   const handleStopSpeech = useCallback(() => {
     wakeCtrlRef.current?.clearInactivityTimer();
     activeSpokenTextRef.current = '';
+    isPlayingAckRef.current = false;
+    setSpeakingMessageId(null);
     audioPlayerRef.current?.stop();
     chatAbortRef.current?.abort();
     setSpeechPhase('idle');
@@ -1332,6 +1581,20 @@ export default function App() {
       resumeListeningOrAwake();
     }
   }, [ZERO_AUDIO_FRAME, resumeListeningOrAwake]);
+
+  const handleSpeakMessage = useCallback(
+    (msg: ChatMessage) => {
+      audioPlayerRef.current?.unlock();
+      audioPlayerRef.current?.stop();
+      isPlayingAckRef.current = false;
+      void speakResponseText(msg.content, {
+        force: true,
+        emotion: msg.visionEmotion,
+        messageId: msg.id,
+      });
+    },
+    [speakResponseText],
+  );
 
   const startAlwaysOnWakeListener = useCallback(
     async (wakeOnly: boolean) => {
@@ -1501,22 +1764,43 @@ export default function App() {
       stopActiveMicAndRecognizer();
     }
 
-    setOperationalState('sleep');
+    if (standbyTimerRef.current !== null) {
+      window.clearTimeout(standbyTimerRef.current);
+      standbyTimerRef.current = null;
+    }
+    if (standbyPhase2TimerRef.current !== null) {
+      window.clearTimeout(standbyPhase2TimerRef.current);
+      standbyPhase2TimerRef.current = null;
+    }
+
+    // Phase 1: Dramatic outward particle disintegration while the sphere is still lit & floating
+    setDisintegrationMode('explosive');
     setVisionEmotion('sleepiness');
-    fsm?.transition(
-      'SLEEPING',
-      { partialTranscript: '', lastError: null },
-      { force: true },
-    );
-    window.setTimeout(() => {
-      if (voiceFsmRef.current?.getSnapshot().state === 'SLEEPING') {
-        voiceFsmRef.current.transition(
-          'STANDBY',
-          { partialTranscript: '', lastError: null },
-          { force: true },
-        );
-      }
-    }, 450);
+    particleEngineRef.current?.wakeRenderLoop?.();
+    particleEngineRef.current?.triggerEnergyPulse(0, 0, 0, 1.2);
+
+    // Phase 2: Once particles have shattered across the viewport, drift softly down into SLEEPING
+    standbyTimerRef.current = window.setTimeout(() => {
+      standbyTimerRef.current = null;
+      setOperationalState('sleep');
+      voiceFsmRef.current?.transition(
+        'SLEEPING',
+        { partialTranscript: '', lastError: null },
+        { force: true },
+      );
+
+      // Phase 3: Enter resting STANDBY so the render loop pauses at 0 idle GPU cost
+      standbyPhase2TimerRef.current = window.setTimeout(() => {
+        standbyPhase2TimerRef.current = null;
+        if (voiceFsmRef.current?.getSnapshot().state === 'SLEEPING') {
+          voiceFsmRef.current.transition(
+            'STANDBY',
+            { partialTranscript: '', lastError: null },
+            { force: true },
+          );
+        }
+      }, 1100);
+    }, 900);
   }, [ZERO_AUDIO_FRAME, stopMicMeterLoop, stopActiveMicAndRecognizer, startAlwaysOnWakeListener]);
   enterStandbyRef.current = enterStandby;
 
@@ -1524,10 +1808,21 @@ export default function App() {
     (options?: { acknowledge?: boolean; remainderCommand?: string }) => {
       const fsm = voiceFsmRef.current;
       if (!fsm) return;
+      if (standbyTimerRef.current !== null) {
+        window.clearTimeout(standbyTimerRef.current);
+        standbyTimerRef.current = null;
+      }
+      if (standbyPhase2TimerRef.current !== null) {
+        window.clearTimeout(standbyPhase2TimerRef.current);
+        standbyPhase2TimerRef.current = null;
+      }
       wakeCtrlRef.current?.clearInactivityTimer();
       manualMicMutedRef.current = false;
       audioPlayerRef.current?.unlock();
       const curSettings = settingsRef.current;
+      if (isPlayingAckRef.current && !options?.remainderCommand) {
+        return;
+      }
       if (
         !options?.remainderCommand &&
         fsm.getSnapshot().isAwake &&
@@ -1536,6 +1831,8 @@ export default function App() {
         return;
       }
       fsm.transition('WAKING', { lastError: null }, { force: true });
+      setReconstructionMode('smooth');
+      setDisintegrationMode('none');
       setOperationalState('idle');
       setVisionEmotion(curSettings.emotion.defaultEmotion ?? 'confidence');
       particleEngineRef.current?.wakeRenderLoop?.();
@@ -1545,48 +1842,64 @@ export default function App() {
         (localSttStatusRef.current?.reachable && localSttStatusRef.current?.installed) ||
         curSettings.voice.sttEngine === 'browser_opt_in';
 
-      if (options?.remainderCommand) {
-        if (hasStt) {
-          recognizerRef.current?.setMode({
-            wakeOnly: false,
-            wakePhrase: curSettings.voice.wakePhrase || 'VISION',
-            wakeCooldownMs: curSettings.voice.wakeCooldownMs ?? 2500,
-            language: curSettings.voice.recognitionLanguage ?? 'en-IN',
-          });
-          if (!recognizerRef.current?.isRunning()) {
-            void startAlwaysOnWakeListener(false);
-          }
-        }
-        void sendMessageRef.current(options.remainderCommand, 'voice');
-        return;
-      }
-
-      const wantsAck =
-        options?.acknowledge !== false &&
-        curSettings.voice.voiceAcknowledgement &&
-        !curSettings.voice.muted;
-
-      const kokoroIsReady = kokoroStatusRef.current?.status === 'ready';
-
-      if (wantsAck && kokoroIsReady) {
-        void speakResponseText(curSettings.voice.ackPhrase || 'Yes?', {
-          emotion: curSettings.emotion.defaultEmotion ?? 'calmness',
-        }).then(() => {
+      const proceedAfterAck = () => {
+        if (options?.remainderCommand) {
           if (hasStt) {
-            void startActiveMicAndRecognizer({ wakeOnly: false });
-          } else {
-            fsm.transition('AWAKE', { lastError: null }, { force: true });
+            recognizerRef.current?.setMode({
+              wakeOnly: false,
+              wakePhrase: curSettings.voice.wakePhrase || 'VISION',
+              wakeCooldownMs: curSettings.voice.wakeCooldownMs ?? 2500,
+              language: curSettings.voice.recognitionLanguage ?? 'en-IN',
+            });
+            if (!recognizerRef.current?.isRunning()) {
+              void startAlwaysOnWakeListener(false);
+            }
           }
-        });
-      } else {
-        if (wantsAck && !kokoroIsReady) {
-          setTtsNotice(formatKokoroUnavailableNotice());
+          void sendMessageRef.current(options.remainderCommand, 'voice');
+          return;
         }
         if (hasStt) {
           void startActiveMicAndRecognizer({ wakeOnly: false });
         } else {
           fsm.transition('AWAKE', { lastError: null }, { force: true });
         }
+      };
+
+      const wantsAck =
+        options?.acknowledge !== false &&
+        curSettings.voice.voiceAcknowledgement &&
+        !curSettings.voice.muted;
+
+      const dualCfg = curSettings.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS;
+      const kokoroIsReady = kokoroStatusRef.current?.status === 'ready';
+      const elStatus = elevenLabsStatusRef.current;
+      const elevenLabsIsReady =
+        elStatus === null ||
+        elStatus.status === 'ready' ||
+        (elStatus.configured &&
+          elStatus.status !== 'unauthorized' &&
+          elStatus.status !== 'quota_exceeded');
+      const allowedEngines: TtsEngineId[] = [dualCfg.primary];
+      if (dualCfg.fallback !== 'disabled' && dualCfg.fallback !== dualCfg.primary) {
+        allowedEngines.push(dualCfg.fallback);
+      }
+      const canSpeakAck = allowedEngines.some((eng) =>
+        eng === 'elevenlabs' ? elevenLabsIsReady : kokoroIsReady,
+      );
+
+      if (wantsAck && canSpeakAck) {
+        void speakResponseText(curSettings.voice.ackPhrase?.trim() || 'Yes?', {
+          emotion: curSettings.emotion.defaultEmotion ?? 'calmness',
+          force: !curSettings.voice.muted,
+          isAck: true,
+        }).finally(() => {
+          proceedAfterAck();
+        });
+      } else {
+        if (wantsAck && !canSpeakAck) {
+          setTtsNotice(formatKokoroUnavailableNotice());
+        }
+        proceedAfterAck();
       }
     },
     [speakResponseText, startActiveMicAndRecognizer, startAlwaysOnWakeListener, formatKokoroUnavailableNotice],
@@ -1602,19 +1915,21 @@ export default function App() {
       onSpeechOnset: () => {
         const cur = settingsRef.current;
         if (!cur.voice.interruptOnSpeech) return;
+        const fsm = voiceFsmRef.current;
+        if (!fsm?.getSnapshot().isAwake) return;
+        // Never let ambient mic noise cancel the wake "Yes?" acknowledgment mid-generation/playback
+        if (isPlayingAckRef.current) return;
         const player = audioPlayerRef.current;
         if (player?.isBusy() || chatAbortRef.current) {
           player?.stop();
           chatAbortRef.current?.abort();
           setSpeechPhase('idle');
+          setSpeakingMessageId(null);
           monitor.setEchoGuard(false);
           recognizer.setEchoGuard(false);
           latestAudioMetricsRef.current = ZERO_AUDIO_FRAME;
-          const fsm = voiceFsmRef.current;
-          if (fsm) {
-            fsm.transition('INTERRUPTED', { partialTranscript: '' }, { force: true });
-            fsm.transition('LISTENING', { partialTranscript: '' }, { force: true });
-          }
+          fsm.transition('INTERRUPTED', { partialTranscript: '' }, { force: true });
+          fsm.transition('LISTENING', { partialTranscript: '' }, { force: true });
         }
       },
       onError: (msg) => {
@@ -1629,7 +1944,7 @@ export default function App() {
       },
       onWakeDetected: (remainder) => {
         wakeVision({
-          acknowledge: !remainder,
+          acknowledge: true,
           remainderCommand: remainder || undefined,
         });
       },
@@ -1661,12 +1976,21 @@ export default function App() {
           return;
         }
 
+        // Ignore stray noise during wake "Yes?" acknowledgment
+        if (isPlayingAckRef.current) return;
+
         // Filter out VISION's own speaker output without blocking real user interruptions
         if (
           activeSpokenTextRef.current &&
           isEchoOfSpokenText(trimmed, activeSpokenTextRef.current)
         ) {
           return;
+        }
+
+        // Ignore tiny 1-word ambient snippets while VISION is speaking/generating
+        if (isBusy) {
+          const words = trimmed.split(/\s+/).filter(Boolean);
+          if (words.length < 2 && trimmed.length < 8) return;
         }
 
         fsm.transition('TRANSCRIBING', { partialTranscript: trimmed }, { force: true });
@@ -1703,6 +2027,9 @@ export default function App() {
           return;
         }
 
+        // Never let stray ambient audio cut off or replace the wake "Yes?" ack
+        if (isPlayingAckRef.current) return;
+
         // Ignore speaker echo of VISION's own voice
         if (
           activeSpokenTextRef.current &&
@@ -1711,8 +2038,13 @@ export default function App() {
           return;
         }
 
-        // Interrupt any ongoing speech/generation before processing the user's new request
+        // While VISION is actively speaking/generating, ignore tiny background voices or noise
+        // fragments (< 2 words and < 8 chars); explicit "stop" / "go to sleep" already ran above.
         if (isBusy) {
+          const words = trimmed.split(/\s+/).filter(Boolean);
+          if (words.length < 2 || trimmed.length < 8) {
+            return;
+          }
           activeSpokenTextRef.current = '';
           audioPlayerRef.current?.stop();
           chatAbortRef.current?.abort();
@@ -1897,8 +2229,99 @@ export default function App() {
     [refreshKokoroStatus],
   );
 
+  const handlePreviewElevenLabs = useCallback(
+    async (voiceId: string): Promise<{ ok: boolean; error?: string }> => {
+      const player = audioPlayerRef.current;
+      if (!player) return { ok: false, error: 'Audio player is not initialized.' };
+      player.unlock();
+      player.stop();
+      const cur = settingsRef.current;
+      const el = cur.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS;
+      const sampleText = 'Good day. I am VISION, speaking through ElevenLabs.';
+      const gen = player.getCurrentGeneration();
+      let errMsg: string | undefined;
+      player.setCallbacks({
+        onMetrics: (frame) => {
+          latestAudioMetricsRef.current = frame;
+        },
+        onEngineUsed: (engine) => {
+          setActiveTtsEngine(engine);
+        },
+        onError: (msg) => {
+          errMsg = msg;
+        },
+      });
+      const res = await player.trySpeakNow(
+        {
+          text: sampleText,
+          voice: voiceId,
+          langCode: 'b',
+          speed: el.speed,
+          engine: 'elevenlabs',
+          endpoint: '/api/voice/elevenlabs/preview',
+          payload: {
+            text: sampleText,
+            voiceId,
+            modelId: el.modelId,
+            speed: el.speed,
+            stability: el.stability,
+            similarityBoost: el.similarityBoost,
+            style: el.style,
+          },
+        },
+        gen,
+        { totalChars: sampleText.length, charOffset: 0 },
+      );
+      if (res.ok) {
+        await refreshElevenLabsStatus();
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error: res.error || errMsg || 'ElevenLabs preview failed. Check your API key and quota.',
+      };
+    },
+    [refreshElevenLabsStatus],
+  );
+
   const handleStopPreview = useCallback(() => {
     audioPlayerRef.current?.stop();
+  }, []);
+
+  const handleGoHome = useCallback(() => {
+    setWorkspaceMode('assist');
+    setShowThread(false);
+    setBrowserFullscreen(false);
+    setMobilePane('workspace');
+  }, []);
+
+  const handleBrowserResizePointerDown = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const row = stageRowRef.current;
+    if (!row) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    browserResizeDraggedRef.current = false;
+    setIsResizingBrowser(true);
+
+    const onMove = (ev: PointerEvent) => {
+      if (Math.abs(ev.clientX - startX) > 4) {
+        browserResizeDraggedRef.current = true;
+      }
+      const rect = row.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rightWidthPx = rect.right - ev.clientX;
+      const pct = Math.max(26, Math.min(62, (rightWidthPx / rect.width) * 100));
+      row.style.setProperty('--browser-w', `${pct.toFixed(2)}%`);
+    };
+
+    const onUp = () => {
+      setIsResizingBrowser(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   }, []);
 
   const updateSettings = useCallback((updater: (prev: VisionSettings) => VisionSettings) => {
@@ -1943,9 +2366,13 @@ export default function App() {
     if (json.secret) {
       setSecrets((prev) => prev.map((s) => (s.provider === provider ? json.secret! : s)));
       if (provider === 'neon') setNeonConnected(false);
+      if (provider === 'elevenlabs') {
+        dualTtsManagerRef.current.resetBreakers();
+        void refreshElevenLabsStatus();
+      }
     }
     return { ok: true };
-  }, []);
+  }, [refreshElevenLabsStatus]);
 
   const handleRemoveSecret = useCallback(async (provider: SecretProviderId) => {
     const res = await fetch(`/api/secrets/${provider}`, { method: 'DELETE' });
@@ -1954,9 +2381,10 @@ export default function App() {
     if (json.secret) {
       setSecrets((prev) => prev.map((s) => (s.provider === provider ? json.secret! : s)));
       if (provider === 'neon') setNeonConnected(false);
+      if (provider === 'elevenlabs') void refreshElevenLabsStatus();
     }
     return { ok: true };
-  }, []);
+  }, [refreshElevenLabsStatus]);
 
   const handleTestSecret = useCallback(
     async (provider: SecretProviderId) => {
@@ -1975,12 +2403,13 @@ export default function App() {
         setSecrets((prev) => prev.map((s) => (s.provider === provider ? json.secret! : s)));
       }
       if (provider === 'neon') setNeonConnected(Boolean(json.ok));
+      if (provider === 'elevenlabs') void refreshElevenLabsStatus();
       if (json.ok && (provider === 'openrouter' || provider === 'nvidia')) {
         void refreshCatalog(provider, true);
       }
       return { ok: Boolean(json.ok), error: json.error, detail: json.detail };
     },
-    [settings.ai.nvidia.baseUrl, refreshCatalog],
+    [settings.ai.nvidia.baseUrl, refreshCatalog, refreshElevenLabsStatus],
   );
 
   // Sync conversation to Neon when connected
@@ -2000,7 +2429,7 @@ export default function App() {
   // Browser navigation logic (Electron WebContentsView or live web-preview search + SSRF-safe proxy)
   const loadTabUrl = useCallback(
     async (tabId: string, rawInput: string, pushHistory = true) => {
-      const normalized = normalizeBrowserInput(rawInput, settings.browser.searchEngine);
+      const normalized = normalizeBrowserInput(rawInput, 'google');
 
       if (isElectronBrowser && window.visionBrowser) {
         if (normalized === 'about:vision') {
@@ -2215,7 +2644,7 @@ export default function App() {
         }
       }
     },
-    [isElectronBrowser, settings.browser.searchEngine],
+    [isElectronBrowser],
   );
 
   // Build compact browsing & research context string for VISION follow-ups
@@ -2601,10 +3030,111 @@ export default function App() {
       audioPlayerRef.current?.stop();
       wakeCtrlRef.current?.clearInactivityTimer();
 
+      // Interactive visual explanation commands (stop/return, replay, slow/speed, zoom, next/prev, pause/resume)
+      const visualCmd = detectVisualControlCommand(text);
+      const visEngine = particleEngineRef.current?.visualEngine;
+      if (visualCmd.type !== 'none' && (visualCmd.type === 'stop_restore' || visEngine?.isActive())) {
+        if (visualCmd.type === 'stop_restore') {
+          particleEngineRef.current?.stopVisualExplanation();
+          setVisualSnapshot(null);
+          setVisualLabels([]);
+          if (!overridePrompt) setInputValue('');
+          if (activeConversationId) {
+            const now = new Date().toISOString();
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === activeConversationId
+                  ? {
+                      ...c,
+                      updatedAt: now,
+                      messages: [
+                        ...c.messages,
+                        { id: createId('msg'), role: 'user', content: text, createdAt: now },
+                        {
+                          id: createId('msg'),
+                          role: 'assistant',
+                          content: 'Stopped the visual explanation and returned to the atomic sphere.',
+                          createdAt: now,
+                        },
+                      ],
+                    }
+                  : c,
+              ),
+            );
+          }
+          return;
+        }
+        if (visEngine && visualCmd.type !== 'explain_part') {
+          if (visualCmd.type === 'replay') visEngine.replay();
+          else if (visualCmd.type === 'slow_down') visEngine.adjustSpeed(-0.3);
+          else if (visualCmd.type === 'speed_up') visEngine.adjustSpeed(0.3);
+          else if (visualCmd.type === 'next_scene') visEngine.nextScene();
+          else if (visualCmd.type === 'prev_scene') visEngine.prevScene();
+          else if (visualCmd.type === 'pause') visEngine.setPaused(true);
+          else if (visualCmd.type === 'resume') visEngine.setPaused(false);
+          else if (visualCmd.type === 'zoom_in') {
+            particleEngineRef.current?.setCameraZoomDelta?.(-0.9);
+          } else if (visualCmd.type === 'zoom_out') {
+            particleEngineRef.current?.setCameraZoomDelta?.(0.9);
+          }
+          setVisualSnapshot(visEngine.getSnapshot());
+          setVisualLabels(particleEngineRef.current?.getProjectedVisualLabels() ?? []);
+          if (!overridePrompt) setInputValue('');
+          return;
+        }
+      }
+
+      // Contextual AI-powered visual explanation trigger (respects user visual mode)
+      const visSettings = settingsRef.current.visual ?? DEFAULT_VISUAL_SETTINGS;
+      if (shouldAutoVisualize(text, visSettings.mode) && particleEngineRef.current) {
+        const instantPlan = buildStructuredPlanForTopic(text);
+        particleEngineRef.current.startVisualExplanation(instantPlan, visSettings.defaultSpeed);
+        setVisualSnapshot(particleEngineRef.current.getVisualSnapshot());
+        setVisualLabels(particleEngineRef.current.getProjectedVisualLabels());
+        // If this is a novel topic (general fallback) and AI provider is configured, upgrade via AI JSON planner
+        if (
+          visSettings.preferAiPlanner &&
+          instantPlan.domain === 'general' &&
+          aiConfigured
+        ) {
+          const topic = extractExplanationSubject(text);
+          void fetch('/api/visual/plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              topic,
+              provider: activeProvider,
+              model: activeModel,
+              nvidiaBaseUrl: settingsRef.current.ai.nvidia.baseUrl,
+              educationalLevel: 'intermediate',
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { ok?: boolean; plan?: unknown } | null) => {
+              if (!data?.ok || !data.plan) return;
+              const validated = validateVisualPlan(data.plan, 'ai_planned');
+              if (
+                validated &&
+                particleEngineRef.current?.visualEngine.isActive() &&
+                particleEngineRef.current.getVisualSnapshot().planId === instantPlan.id
+              ) {
+                particleEngineRef.current.startVisualExplanation(validated, visSettings.defaultSpeed);
+                setVisualSnapshot(particleEngineRef.current.getVisualSnapshot());
+              }
+            })
+            .catch(() => {
+              // Keep procedural plan honestly
+            });
+        }
+      }
+
       // Ingest natural-language colour, energy, Navarasa fusion, reset & introspection commands
       if (identityControllerRef.current) {
         const cmdInfo = identityControllerRef.current.ingestUserText(text);
         if (cmdInfo.resetIdentity && particleEngineRef.current) {
+          particleEngineRef.current.stopVisualExplanation();
+          setVisualSnapshot(null);
+          setVisualLabels([]);
           void particleEngineRef.current.morphToShape('atomic_sphere', {
             source: 'user',
             reason: 'Returned to original atomic form',
@@ -2680,7 +3210,6 @@ export default function App() {
             content: `Opening source [${idx}] "${picked.title}" inside the VISION browser tab.`,
             createdAt: now,
           };
-          setShowThread(true);
           if (!activeConversationId) {
             const newConv: Conversation = {
               id: createId('conv'),
@@ -2701,6 +3230,9 @@ export default function App() {
               ),
             );
           }
+          if (settingsRef.current.voice.autoSpeak && !settingsRef.current.voice.muted) {
+            void speakResponseText(aMsg.content, { messageId: aMsg.id });
+          }
           return;
         }
       }
@@ -2711,7 +3243,7 @@ export default function App() {
         const q = searchCmdMatch[1].replace(/[.]+$/, '').trim();
         if (q) {
           if (!overridePrompt) setInputValue('');
-          loadTabUrl(activeTabId, buildSearchUrl(q, settings.browser.searchEngine));
+          loadTabUrl(activeTabId, buildSearchUrl(q, 'google'));
           setMobilePane('browser');
           void handleRunAISearch(q);
           return;
@@ -2736,7 +3268,6 @@ export default function App() {
         setEmotionWeights([{ id: responseEmo, weight: 1 }]);
       }
       setOperationalState('thinking');
-      setShowThread(true);
 
       const userMsg: ChatMessage = {
         id: createId('msg'),
@@ -2902,10 +3433,8 @@ export default function App() {
       let finalUsage: ChatMessage['usage'];
       let finalCost: number | undefined;
       let finalLatency: number | undefined;
-      const shouldSpeak =
-        settings.voice.autoSpeak &&
-        !settings.voice.muted &&
-        Boolean(voiceFsmRef.current?.getSnapshot().isAwake);
+      const curVoice = settingsRef.current.voice;
+      const shouldSpeak = curVoice.autoSpeak && !curVoice.muted;
 
       // Optional explicit browser tool execution recorded on the assistant message
       let executedToolCalls: ChatMessage['toolCalls'];
@@ -2917,7 +3446,7 @@ export default function App() {
             setMobilePane('browser');
           },
           searchWeb: (q) => {
-            loadTabUrl(activeTabIdRef.current, buildSearchUrl(q, settingsRef.current.browser.searchEngine));
+            loadTabUrl(activeTabIdRef.current, buildSearchUrl(q, 'google'));
             setMobilePane('browser');
             void handleRunAISearch(q);
           },
@@ -3191,8 +3720,14 @@ export default function App() {
 
         setOperationalState('idle');
 
-        if (shouldSpeak && cleanReply && activeVoiceTurnIdRef.current === turnId) {
-          void speakResponseText(cleanReply, { turnId, emotion: finalVisionEmo }).then(() => {
+        const voiceNow = settingsRef.current.voice;
+        const shouldSpeakNow = voiceNow.autoSpeak && !voiceNow.muted;
+        if (shouldSpeakNow && cleanReply && activeVoiceTurnIdRef.current === turnId) {
+          void speakResponseText(cleanReply, {
+            turnId,
+            emotion: finalVisionEmo,
+            messageId: assistantMsgId,
+          }).then(() => {
             const inactivitySec = settingsRef.current.voice.inactivityTimeoutSec ?? 0;
             if (inactivitySec > 0 && activeVoiceTurnIdRef.current === turnId) {
               wakeCtrlRef.current?.scheduleInactivityStandby(
@@ -3495,10 +4030,10 @@ export default function App() {
       } else if (action === 'extract' && activeTab && activeTab.url !== 'about:vision') {
         sendMessage(`Extract the most important factual details, names, and dates from "${activeTab.title}".`);
       } else if (action === 'related' && activeTab && activeTab.title) {
-        loadTabUrl(activeTab.id, buildSearchUrl(activeTab.title, settings.browser.searchEngine));
+        loadTabUrl(activeTab.id, buildSearchUrl(activeTab.title, 'google'));
       }
     },
-    [activeTab, sendMessage, loadTabUrl, settings.browser.searchEngine],
+    [activeTab, sendMessage, loadTabUrl],
   );
 
   // Memory management
@@ -4224,10 +4759,10 @@ export default function App() {
             onClick={() => {
               if (browserFullscreen) setBrowserFullscreen(false);
               else if (settingsOpen) setSettingsOpen(false);
-              else setOperationalState((s) => (s === 'sleep' ? 'idle' : 'sleep'));
+              else handleToggleStandby();
             }}
-            aria-label={operationalState === 'sleep' ? 'Wake VISION' : 'Toggle sleep mode'}
-            title={operationalState === 'sleep' ? 'Wake VISION' : 'Toggle sleep mode'}
+            aria-label={voiceSnapshot.isAwake ? 'Enter Standby' : 'Wake VISION'}
+            title={voiceSnapshot.isAwake ? 'Go to sleep (disintegrate)' : 'Wake VISION'}
             className="flex h-5 w-5 items-center justify-center rounded hover:bg-slate-800/70 hover:text-slate-100 transition-colors"
           >
             <X className="h-3 w-3" />
@@ -4270,6 +4805,8 @@ export default function App() {
               setMobilePane('workspace');
             }}
             chatWorkspaceActive={workspaceMode === 'chat'}
+            onGoHome={handleGoHome}
+            homeActive={workspaceMode === 'assist' && !showThread && !browserFullscreen}
             voiceState={voiceSnapshot.state}
             isAwake={voiceSnapshot.isAwake}
             onToggleStandby={handleToggleStandby}
@@ -4316,8 +4853,13 @@ export default function App() {
         </button>
       </div>
 
-      {/* Main Framed Stage: Center Workspace Card + Right Browser/Assistant Cards */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 p-2 lg:flex-row lg:p-2.5">
+      {/* Main Framed Stage: Center Workspace Card + Right Browser Slider */}
+      <div
+        ref={stageRowRef}
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 p-2 lg:flex-row lg:p-2.5 ${
+          isResizingBrowser ? 'select-none cursor-col-resize' : ''
+        }`}
+      >
         {/* Center VISION Workspace */}
         {!browserFullscreen && (
           <div
@@ -4353,6 +4895,57 @@ export default function App() {
               activeProvider={activeProvider}
               activeModel={activeModel}
               activeModelName={activeModelName}
+              visualSnapshot={visualSnapshot}
+              visualLabels={visualLabels}
+              visualShowLabels={settings.visual?.showLabels ?? true}
+              visualMode={(settings.visual?.mode ?? 'auto') as VisualMode}
+              onChangeVisualMode={(mode) =>
+                updateSettings((p) => ({
+                  ...p,
+                  visual: { ...(p.visual ?? DEFAULT_VISUAL_SETTINGS), mode },
+                }))
+              }
+              onVisualTogglePause={() => {
+                const eng = particleEngineRef.current;
+                if (!eng) return;
+                eng.visualEngine.togglePause();
+                setVisualSnapshot(eng.getVisualSnapshot());
+              }}
+              onVisualPrevScene={() => {
+                const eng = particleEngineRef.current;
+                if (!eng) return;
+                eng.visualEngine.prevScene();
+                setVisualSnapshot(eng.getVisualSnapshot());
+                setVisualLabels(eng.getProjectedVisualLabels());
+              }}
+              onVisualNextScene={() => {
+                const eng = particleEngineRef.current;
+                if (!eng) return;
+                eng.visualEngine.nextScene();
+                setVisualSnapshot(eng.getVisualSnapshot());
+                setVisualLabels(eng.getProjectedVisualLabels());
+              }}
+              onVisualReplay={() => {
+                const eng = particleEngineRef.current;
+                if (!eng) return;
+                eng.visualEngine.replay();
+                setVisualSnapshot(eng.getVisualSnapshot());
+              }}
+              onVisualAdjustSpeed={(s) => {
+                const eng = particleEngineRef.current;
+                if (!eng) return;
+                eng.visualEngine.setSpeed(s);
+                setVisualSnapshot(eng.getVisualSnapshot());
+              }}
+              onVisualStopRestore={() => {
+                particleEngineRef.current?.stopVisualExplanation();
+                setVisualSnapshot(null);
+                setVisualLabels([]);
+              }}
+              activeTtsEngineLabel={activeTtsEngineLabel}
+              onSpeakMessage={handleSpeakMessage}
+              onStopSpeech={handleStopSpeech}
+              speakingMessageId={speakingMessageId}
               shortcuts={settings.ai.shortcuts}
               onSelectShortcut={handleSelectShortcut}
               onSelectProviderModel={handleSelectChatModel}
@@ -4438,6 +5031,22 @@ export default function App() {
                         fitCamera: () => engine.fitCameraToBounds(),
                         resetCamera: () => engine.resetCamera(),
                         getCameraState: () => engine.getCameraState(),
+                        getVisualSnapshot: () => engine.getVisualSnapshot(),
+                        startVisualExplanation: (topic: string) => {
+                          const plan = buildStructuredPlanForTopic(topic);
+                          engine.startVisualExplanation(
+                            plan,
+                            settingsRef.current.visual?.defaultSpeed ?? 1.0,
+                          );
+                          setVisualSnapshot(engine.getVisualSnapshot());
+                          setVisualLabels(engine.getProjectedVisualLabels());
+                          return engine.getVisualSnapshot();
+                        },
+                        stopVisualExplanation: () => {
+                          engine.stopVisualExplanation();
+                          setVisualSnapshot(null);
+                          setVisualLabels([]);
+                        },
                         triggerEnergyPulse: (x?: number, y?: number, z?: number, strength?: number) =>
                           engine.triggerEnergyPulse(x, y, z, strength),
                         resetOriginal: () => {
@@ -4536,7 +5145,7 @@ export default function App() {
                   micLevel={micLevel}
                   partialTranscript={voiceSnapshot.partialTranscript}
                   voiceError={voiceSnapshot.lastError}
-                  kokoroReady={kokoroReady}
+                  kokoroReady={anyTtsReady}
                   isSending={isSending}
                   inputValue={inputValue}
                   onInputChange={setInputValue}
@@ -4545,6 +5154,9 @@ export default function App() {
                   onToggleMic={handleToggleMic}
                   onToggleStandby={handleToggleStandby}
                   onStopSpeech={handleStopSpeech}
+                  onSpeakMessage={handleSpeakMessage}
+                  speakingMessageId={speakingMessageId}
+                  activeTtsEngineLabel={activeTtsEngineLabel}
                   onSelectConversation={(id) => {
                     setActiveConversationId(id);
                     setShowThread(true);
@@ -4570,12 +5182,58 @@ export default function App() {
           </div>
         )}
 
-        {/* Right Column: Integrated Browser Card + Bottom-Right VISION Assistant Card */}
+        {/* Draggable right browser slider / collapse handle */}
+        {!browserFullscreen && browserPanelOpen && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize browser panel"
+            title="Drag to resize browser panel"
+            onPointerDown={handleBrowserResizePointerDown}
+            className="group relative hidden lg:flex w-2.5 shrink-0 cursor-col-resize items-center justify-center rounded-full transition-colors hover:bg-blue-500/20"
+          >
+            <div className="h-14 w-[2px] rounded-full bg-slate-600/45 transition-colors group-hover:bg-blue-400/80" />
+            <button
+              type="button"
+              onClick={() => {
+                if (browserResizeDraggedRef.current) {
+                  browserResizeDraggedRef.current = false;
+                  return;
+                }
+                setBrowserPanelOpen(false);
+              }}
+              aria-label="Slide close browser panel"
+              title="Drag to resize or click to slide close browser panel"
+              className="absolute top-1/2 -translate-y-1/2 z-30 flex h-12 w-5 cursor-col-resize items-center justify-center rounded-lg border border-slate-500/25 bg-[#080e1c]/95 text-slate-400 shadow-md transition-colors hover:border-blue-400/50 hover:bg-[#0d1830] hover:text-blue-200"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Right-edge reopen handle when browser panel is slid closed */}
+        {!browserFullscreen && !browserPanelOpen && (
+          <button
+            type="button"
+            onClick={() => setBrowserPanelOpen(true)}
+            aria-label="Slide open browser panel"
+            title="Open browser panel"
+            className="hidden lg:flex h-24 w-6 shrink-0 self-center flex-col items-center justify-center gap-1 rounded-l-xl border border-r-0 border-slate-500/25 bg-[#080e1c]/95 text-slate-300 shadow-lg transition-colors hover:border-blue-400/50 hover:bg-[#0d1830] hover:text-white"
+          >
+            <ChevronLeft className="h-3.5 w-3.5 text-blue-300" />
+            <Globe className="h-3.5 w-3.5 text-blue-400" />
+          </button>
+        )}
+
+        {/* Right Column: Integrated Browser Card */}
+        {(browserFullscreen || browserPanelOpen || mobilePane === 'browser') && (
         <div
           className={`flex min-h-0 flex-col gap-2.5 ${
+            isResizingBrowser ? '' : 'transition-[width] duration-200 ease-out'
+          } ${
             browserFullscreen
               ? 'flex-1 w-full'
-              : `lg:w-[40%] lg:min-w-[420px] lg:max-w-[580px] ${
+              : `lg:w-[var(--browser-w,40%)] lg:min-w-[320px] lg:max-w-[65%] ${
                   mobilePane === 'browser' ? 'flex flex-1' : 'hidden lg:flex'
                 }`
           }`}
@@ -4653,54 +5311,8 @@ export default function App() {
               setLastBrowserAgentNote(null);
             }}
           />
-
-          {!browserFullscreen && liveChatOpen && (
-            <LiveChatCorner
-              messages={activeMessages}
-              voiceState={voiceSnapshot.state}
-              speechPhase={speechPhase}
-              sttEngine={settings.voice.sttEngine ?? 'browser_opt_in'}
-              wakeListenerState={wakeListenerState}
-              ttsNotice={ttsNotice}
-              isAwake={voiceSnapshot.isAwake}
-              micActive={voiceSnapshot.micActive}
-              micLevel={micLevel}
-              partialTranscript={voiceSnapshot.partialTranscript}
-              voiceError={voiceSnapshot.lastError}
-              kokoroReady={kokoroReady}
-              isSending={isSending}
-              inputValue={inputValue}
-              onInputChange={setInputValue}
-              onSend={() => void sendMessage()}
-              onCancelStream={handleCancelStream}
-              onToggleMic={handleToggleMic}
-              onToggleStandby={handleToggleStandby}
-              onStopSpeech={handleStopSpeech}
-              onRetryMessage={handleRetryMessage}
-              onExpandToFullChat={() => {
-                setWorkspaceMode('chat');
-                setMobilePane('workspace');
-              }}
-              onOpenVoiceSettings={() => {
-                setSettingsCategory('voice');
-                setSettingsOpen(true);
-              }}
-              accentColor={settings.appearance.palette.mainParticles}
-              secondaryColor={settings.appearance.palette.orbitalTrails}
-              onClose={() => setLiveChatOpen(false)}
-            />
-          )}
-          {!browserFullscreen && !liveChatOpen && (
-            <button
-              type="button"
-              onClick={() => setLiveChatOpen(true)}
-              className="flex h-9 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-500/18 bg-[#050914] text-xs text-slate-300 hover:border-blue-400/40 hover:text-white"
-            >
-              <MessageSquare className="h-3.5 w-3.5 text-blue-400" />
-              Show Live Chat Corner
-            </button>
-          )}
         </div>
+        )}
       </div>
       </div>
 
@@ -4776,6 +5388,16 @@ export default function App() {
         onUnloadKokoro={handleUnloadKokoro}
         onPreviewVoice={handlePreviewVoice}
         onStopPreview={handleStopPreview}
+        elevenLabsStatus={elevenLabsStatus}
+        onRefreshElevenLabsStatus={refreshElevenLabsStatus}
+        onPreviewElevenLabs={handlePreviewElevenLabs}
+        activeTtsEngine={activeTtsEngine}
+        ttsFallbackNotice={ttsFallbackNotice}
+        onResetTtsBreakers={() => {
+          dualTtsManagerRef.current.resetBreakers();
+          setTtsFallbackNotice(null);
+          setTtsNotice(null);
+        }}
         onClearAllChats={handleClearAllChats}
       />
 

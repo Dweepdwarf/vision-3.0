@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   Cpu,
   HardDrive,
   Link2,
@@ -10,6 +11,7 @@ import {
   Power,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -17,11 +19,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  ElevenLabsServiceStatus,
+  ElevenLabsVoiceEntry,
   KokoroBridgeConfigSummary,
   KokoroConnectionState,
   KokoroServiceStatus,
   KokoroVoiceEntry,
   LocalSttStatus,
+  TtsEngineId,
+  TtsFallbackMode,
   VisionSettings,
   VoiceRecognitionLanguage,
   VoiceSttEngineMode,
@@ -31,7 +37,12 @@ import {
   type AudioInputDeviceInfo,
   type SpeechRecognitionCapability,
 } from '../../engine/voice';
-import { VERIFIED_KOKORO_VOICES } from '../../utils/defaults';
+import {
+  DEFAULT_DUAL_TTS_SETTINGS,
+  DEFAULT_ELEVENLABS_SETTINGS,
+  VERIFIED_ELEVENLABS_VOICES,
+  VERIFIED_KOKORO_VOICES,
+} from '../../utils/defaults';
 
 interface VoiceSettingsTabProps {
   settings: VisionSettings;
@@ -51,6 +62,13 @@ interface VoiceSettingsTabProps {
   onUnloadKokoro: () => Promise<void>;
   onPreviewVoice: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
   onStopPreview: () => void;
+  elevenLabsStatus?: ElevenLabsServiceStatus | null;
+  onRefreshElevenLabsStatus?: () => Promise<void>;
+  onPreviewElevenLabs?: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
+  activeTtsEngine?: TtsEngineId | null;
+  ttsFallbackNotice?: string | null;
+  onResetTtsBreakers?: () => void;
+  onOpenSecrets?: () => void;
 }
 
 const CONNECTION_BADGE: Record<
@@ -93,9 +111,21 @@ export function VoiceSettingsTab({
   onUnloadKokoro,
   onPreviewVoice,
   onStopPreview,
+  elevenLabsStatus = null,
+  onRefreshElevenLabsStatus,
+  onPreviewElevenLabs,
+  activeTtsEngine = null,
+  ttsFallbackNotice = null,
+  onResetTtsBreakers,
+  onOpenSecrets,
 }: VoiceSettingsTabProps) {
   const kokoro = settings.voice.kokoro;
+  const eleven = settings.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS;
+  const dualTts = settings.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS;
   const [voices, setVoices] = useState<KokoroVoiceEntry[]>(VERIFIED_KOKORO_VOICES);
+  const [elevenVoices, setElevenVoices] = useState<ElevenLabsVoiceEntry[]>(VERIFIED_ELEVENLABS_VOICES);
+  const [elevenVoicesSource, setElevenVoicesSource] = useState<'api' | 'verified_catalog'>('verified_catalog');
+  const [elevenFeedback, setElevenFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [devices, setDevices] = useState<AudioInputDeviceInfo[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -134,6 +164,24 @@ export function VoiceSettingsTab({
       active = false;
     };
   }, [kokoroStatus?.reachable]);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/voice/elevenlabs/voices')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { voices?: ElevenLabsVoiceEntry[]; source?: 'api' | 'verified_catalog' } | null) => {
+        if (active && data?.voices && data.voices.length > 0) {
+          setElevenVoices(data.voices);
+          if (data.source) setElevenVoicesSource(data.source);
+        }
+      })
+      .catch(() => {
+        // Keep verified catalog
+      });
+    return () => {
+      active = false;
+    };
+  }, [elevenLabsStatus?.configured, elevenLabsStatus?.status]);
 
   const englishVoices = voices.filter((v) => v.langCode === 'b' || v.langCode === 'a');
   const hindiVoices = voices.filter((v) => v.langCode === 'h');
@@ -224,14 +272,405 @@ export function VoiceSettingsTab({
     }
   };
 
+  const handlePreviewEleven = async () => {
+    if (!onPreviewElevenLabs) return;
+    setBusyAction('preview_eleven');
+    setElevenFeedback(null);
+    const res = await onPreviewElevenLabs(eleven.voiceId);
+    setBusyAction(null);
+    if (res.ok) {
+      setElevenFeedback({ type: 'ok', text: `Playing ElevenLabs preview (${eleven.voiceName}).` });
+    } else {
+      setElevenFeedback({ type: 'err', text: res.error || 'ElevenLabs preview failed.' });
+    }
+  };
+
+  const elBadgeClass =
+    elevenLabsStatus?.status === 'ready'
+      ? 'border-emerald-400/35 bg-emerald-950/40 text-emerald-200'
+      : elevenLabsStatus?.status === 'quota_exceeded' || elevenLabsStatus?.status === 'unauthorized'
+        ? 'border-red-400/35 bg-red-950/40 text-red-200'
+        : elevenLabsStatus?.status === 'error'
+          ? 'border-amber-400/35 bg-amber-950/40 text-amber-200'
+          : 'border-slate-500/30 bg-slate-900/60 text-slate-300';
+
+  const elBadgeLabel =
+    elevenLabsStatus?.status === 'ready'
+      ? 'Connected'
+      : elevenLabsStatus?.status === 'quota_exceeded'
+        ? 'Quota exceeded'
+        : elevenLabsStatus?.status === 'unauthorized'
+          ? 'Invalid key'
+          : elevenLabsStatus?.status === 'error'
+            ? 'Unreachable'
+            : 'Key not set';
+
+  const elQuotaPct =
+    elevenLabsStatus?.characterLimit && elevenLabsStatus.characterLimit > 0
+      ? Math.min(100, Math.round(((elevenLabsStatus.characterCount ?? 0) / elevenLabsStatus.characterLimit) * 100))
+      : null;
+
   return (
     <div className="space-y-6 max-w-2xl text-xs">
       <div>
-        <h3 className="text-base font-semibold text-slate-100">Local Voice · Kokoro-82M</h3>
+        <h3 className="text-base font-semibold text-slate-100">Dual Voice Engine · ElevenLabs &amp; Kokoro-82M</h3>
         <p className="mt-1 text-slate-400 leading-relaxed">
-          All spoken responses run locally through{' '}
-          <span className="font-mono-tabular text-slate-200">hexgrad/Kokoro-82M</span>.
-          No ElevenLabs, no paid cloud TTS, no character quotas, and no browser SpeechSynthesis fallback.
+          Choose your primary speech synthesizer (<span className="text-slate-200">ElevenLabs Cloud</span> or{' '}
+          <span className="text-slate-200">Kokoro-82M Local</span>) and an automatic fallback engine.
+          Your primary selection is never overwritten silently during a fallback.
+        </p>
+      </div>
+
+      {/* Dual TTS routing card */}
+      <div className="rounded-xl border border-blue-400/25 bg-[#090f1e] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-100 font-medium">
+            <Sparkles className="h-4 w-4 text-sky-400" />
+            <span>Primary &amp; Automatic Fallback Routing</span>
+          </div>
+          <span className="rounded-md border border-slate-500/25 bg-[#050811] px-2 py-0.5 font-mono-tabular text-[10.5px] text-slate-200">
+            {activeTtsEngine
+              ? `Last active: ${activeTtsEngine === 'elevenlabs' ? 'ElevenLabs' : 'Kokoro-82M'}`
+              : dualTts.primary === 'elevenlabs'
+                ? `Primary: ElevenLabs (${elevenLabsStatus?.status === 'ready' ? 'connected' : elBadgeLabel.toLowerCase()})`
+                : `Primary: Kokoro-82M (${connectionState})`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Primary voice engine</span>
+            <select
+              aria-label="Primary TTS engine"
+              value={dualTts.primary}
+              onChange={(e) => {
+                const nextPrimary = e.target.value as TtsEngineId;
+                onUpdateSettings((prev) => {
+                  const prevFallback = prev.voice.dualTts?.fallback ?? 'elevenlabs';
+                  const nextFallback: TtsFallbackMode =
+                    prevFallback === nextPrimary
+                      ? nextPrimary === 'elevenlabs'
+                        ? 'kokoro'
+                        : 'elevenlabs'
+                      : prevFallback;
+                  return {
+                    ...prev,
+                    voice: {
+                      ...prev.voice,
+                      dualTts: {
+                        ...(prev.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS),
+                        primary: nextPrimary,
+                        fallback: nextFallback,
+                      },
+                    },
+                  };
+                });
+              }}
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="elevenlabs">ElevenLabs (Cloud · API Key Required)</option>
+              <option value="kokoro">Kokoro-82M (Local · Offline-Capable)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Fallback engine</span>
+            <select
+              aria-label="Fallback TTS engine"
+              value={dualTts.fallback}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    dualTts: {
+                      ...(prev.voice.dualTts ?? DEFAULT_DUAL_TTS_SETTINGS),
+                      fallback: e.target.value as TtsFallbackMode,
+                    },
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              {dualTts.primary !== 'kokoro' && (
+                <option value="kokoro">Automatic → Kokoro-82M (Local)</option>
+              )}
+              {dualTts.primary !== 'elevenlabs' && (
+                <option value="elevenlabs">Automatic → ElevenLabs (Cloud)</option>
+              )}
+              <option value="disabled">Disabled (Report errors only)</option>
+            </select>
+          </label>
+        </div>
+
+        {ttsFallbackNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+            <span>{ttsFallbackNotice}</span>
+            {onResetTtsBreakers && (
+              <button
+                type="button"
+                onClick={onResetTtsBreakers}
+                className="rounded border border-amber-400/35 px-2 py-0.5 text-[10.5px] hover:bg-amber-900/40"
+              >
+                Retry primary now
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span>
+            Cooldown before retrying a failing primary:{' '}
+            <span className="font-mono-tabular text-slate-200">{dualTts.cooldownSec}s</span>
+          </span>
+          {onResetTtsBreakers && (
+            <button
+              type="button"
+              onClick={onResetTtsBreakers}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 bg-[#050811] px-2 py-1 text-[10.5px] text-slate-300 hover:border-blue-400/40"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Reset engine cooldowns
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* ElevenLabs Cloud TTS section */}
+      <div className="rounded-xl border border-slate-500/20 bg-[#090f1e] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-violet-400" />
+            <span className="text-sm font-medium text-slate-100">ElevenLabs Cloud TTS</span>
+          </div>
+          <span className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium ${elBadgeClass}`}>
+            {elBadgeLabel}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          {elevenLabsStatus?.message ||
+            'Cloud neural speech synthesis requiring internet access and an ElevenLabs API key stored in Settings → Secrets.'}
+        </p>
+
+        {elQuotaPct !== null && elevenLabsStatus && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px] text-slate-400">
+              <span>Plan: {elevenLabsStatus.tier || 'Active'}</span>
+              <span className="font-mono-tabular text-slate-200">
+                {(elevenLabsStatus.characterCount ?? 0).toLocaleString()} /{' '}
+                {(elevenLabsStatus.characterLimit ?? 0).toLocaleString()} chars ({elQuotaPct}%)
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full transition-[width] duration-300 ${
+                  elQuotaPct >= 95 ? 'bg-red-400' : elQuotaPct >= 80 ? 'bg-amber-400' : 'bg-violet-400'
+                }`}
+                style={{ width: `${elQuotaPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1.5">
+            <span className="text-slate-300">
+              ElevenLabs voice{' '}
+              <span className="text-[10px] text-slate-500">
+                ({elevenVoicesSource === 'api' ? 'Live account' : 'Preset catalog'})
+              </span>
+            </span>
+            <select
+              aria-label="ElevenLabs voice"
+              value={eleven.voiceId}
+              onChange={(e) => {
+                const picked = elevenVoices.find((v) => v.id === e.target.value);
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    elevenlabs: {
+                      ...(prev.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS),
+                      voiceId: e.target.value,
+                      voiceName: picked?.name ?? e.target.value,
+                    },
+                  },
+                }));
+              }}
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              {elevenVoices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} · {v.accent}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">ElevenLabs model</span>
+            <select
+              aria-label="ElevenLabs model"
+              value={eleven.modelId}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    elevenlabs: {
+                      ...(prev.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS),
+                      modelId: e.target.value,
+                    },
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="eleven_multilingual_v2">Multilingual v2 (Balanced)</option>
+              <option value="eleven_flash_v2_5">Flash v2.5 (Low Latency)</option>
+              <option value="eleven_turbo_v2_5">Turbo v2.5 (Fast Quality)</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Stability</span>
+              <span className="font-mono-tabular text-slate-200">{eleven.stability.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={eleven.stability}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    elevenlabs: {
+                      ...(prev.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS),
+                      stability: parseFloat(e.target.value),
+                    },
+                  },
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Similarity</span>
+              <span className="font-mono-tabular text-slate-200">{eleven.similarityBoost.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={eleven.similarityBoost}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    elevenlabs: {
+                      ...(prev.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS),
+                      similarityBoost: parseFloat(e.target.value),
+                    },
+                  },
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Speed</span>
+              <span className="font-mono-tabular text-slate-200">{eleven.speed.toFixed(2)}×</span>
+            </div>
+            <input
+              type="range"
+              min={0.7}
+              max={1.2}
+              step={0.02}
+              value={eleven.speed}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    elevenlabs: {
+                      ...(prev.voice.elevenlabs ?? DEFAULT_ELEVENLABS_SETTINGS),
+                      speed: parseFloat(e.target.value),
+                    },
+                  },
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busyAction === 'preview_eleven' || !onPreviewElevenLabs}
+            onClick={() => void handlePreviewEleven()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-violet-400/35 bg-violet-500/18 px-3 text-xs font-medium text-violet-100 hover:bg-violet-500/28 disabled:opacity-50"
+          >
+            {busyAction === 'preview_eleven' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            Preview ElevenLabs
+          </button>
+
+          {onRefreshElevenLabsStatus && (
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleAction('refresh_el', onRefreshElevenLabsStatus)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-200 hover:border-blue-400/40 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${busyAction === 'refresh_el' ? 'animate-spin' : ''}`} />
+              Check Quota
+            </button>
+          )}
+
+          {onOpenSecrets && (
+            <button
+              type="button"
+              onClick={onOpenSecrets}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-300 hover:text-white"
+            >
+              Manage API Key
+            </button>
+          )}
+
+          {elevenFeedback && (
+            <span className={elevenFeedback.type === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+              {elevenFeedback.text}
+            </span>
+          )}
+        </div>
+
+        <p className="text-[10.5px] text-slate-500">
+          Note: ElevenLabs requires internet access and consumes characters from your ElevenLabs account quota. API keys remain strictly encrypted on the server.
+        </p>
+      </div>
+
+      {/* Local Kokoro-82M section header */}
+      <div className="pt-2 border-t border-slate-500/15">
+        <h4 className="text-sm font-semibold text-slate-100">Kokoro-82M · Local Offline Engine</h4>
+        <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+          Runs locally via <span className="font-mono-tabular text-slate-200">hexgrad/Kokoro-82M</span> with no API keys or character quotas. Works as either Primary or automatic local Fallback.
         </p>
       </div>
 
@@ -572,7 +1011,7 @@ export function VoiceSettingsTab({
           </div>
 
           <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2.5">
-            <span className="text-slate-200">Interrupt VISION when speaking (barge-in)</span>
+            <span className="text-slate-200">Interrupt VISION on loud sustained speech (noise-gated; “stop” always works)</span>
             <input
               type="checkbox"
               checked={settings.voice.interruptOnSpeech}

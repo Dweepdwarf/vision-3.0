@@ -47,6 +47,9 @@ interface ChatCornerWorkspaceProps {
   onToggleMic: () => void;
   onToggleStandby: () => void;
   onStopSpeech: () => void;
+  onSpeakMessage?: (msg: ChatMessage) => void;
+  speakingMessageId?: string | null;
+  activeTtsEngineLabel?: string | null;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
   onTogglePin: (id: string) => void;
@@ -81,6 +84,9 @@ export function ChatCornerWorkspace({
   onToggleMic,
   onToggleStandby,
   onStopSpeech,
+  onSpeakMessage,
+  speakingMessageId = null,
+  activeTtsEngineLabel = null,
   onSelectConversation,
   onNewChat,
   onTogglePin,
@@ -305,7 +311,7 @@ export function ChatCornerWorkspace({
                 VISION 3.0
               </h2>
               <p className="max-w-sm text-xs text-slate-400 leading-relaxed">
-                This full workspace shares the exact same conversation history and local Kokoro-82M voice output as the live corner panel.
+                This full workspace shares the exact same conversation history and Dual TTS voice output (ElevenLabs &amp; Kokoro-82M) with the particle sphere workspace.
               </p>
               {!kokoroReady && (
                 <button
@@ -313,7 +319,7 @@ export function ChatCornerWorkspace({
                   onClick={onOpenVoiceSettings}
                   className="mt-2 rounded-lg border border-sky-400/35 bg-sky-950/40 px-3 py-1.5 text-xs text-sky-200 hover:border-sky-300/60"
                 >
-                  Open Local Voice Setup (Kokoro-82M)
+                  Open Voice Setup (ElevenLabs / Kokoro-82M)
                 </button>
               )}
             </div>
@@ -424,6 +430,34 @@ export function ChatCornerWorkspace({
                         <span className="font-mono-tabular">
                           · est. {formatUsdCost(msg.estimatedCostUsd)}
                         </span>
+                      )}
+                      {!isUser && !msg.error && onSpeakMessage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakingMessageId === msg.id ? onStopSpeech() : onSpeakMessage(msg)
+                          }
+                          aria-label={
+                            speakingMessageId === msg.id
+                              ? 'Stop speaking message'
+                              : `Speak message${activeTtsEngineLabel ? ` via ${activeTtsEngineLabel}` : ''}`
+                          }
+                          title={
+                            speakingMessageId === msg.id
+                              ? 'Stop TTS playback'
+                              : 'Play VISION reply aloud'
+                          }
+                          className={`inline-flex items-center gap-1 hover:text-sky-200 transition-colors ${
+                            speakingMessageId === msg.id ? 'text-sky-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {speakingMessageId === msg.id ? (
+                            <Square className="h-3 w-3 fill-current" />
+                          ) : (
+                            <Volume2 className="h-3 w-3" />
+                          )}
+                          <span>{speakingMessageId === msg.id ? 'Stop' : 'Speak'}</span>
+                        </button>
                       )}
                       <button
                         type="button"

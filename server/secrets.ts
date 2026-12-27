@@ -54,6 +54,11 @@ const PROVIDER_META: Record<
     credentialType: 'Brave Search Subscription Token (optional)',
     envKey: 'BRAVE_SEARCH_API_KEY',
   },
+  elevenlabs: {
+    label: 'ElevenLabs (Cloud TTS)',
+    credentialType: 'ElevenLabs API Key (optional)',
+    envKey: 'ELEVENLABS_API_KEY',
+  },
 };
 
 export const SECRET_PROVIDER_IDS: SecretProviderId[] = [
@@ -62,6 +67,7 @@ export const SECRET_PROVIDER_IDS: SecretProviderId[] = [
   'neon',
   'serper',
   'brave_search',
+  'elevenlabs',
 ];
 
 function ensureVaultDir() {

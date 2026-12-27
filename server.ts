@@ -57,6 +57,13 @@ import {
   unloadKokoroModel,
   updateKokoroBridgeConfig,
 } from './server/kokoro';
+import {
+  getElevenLabsStatus,
+  listElevenLabsVoices,
+  streamElevenLabsSpeech,
+  testElevenLabsConnection,
+} from './server/elevenlabs';
+import { generateVisualExplanationPlan } from './server/visualPlanner';
 import { executeServerTool } from './server/tools';
 import type { SearchVertical, SecretProviderId } from './src/types/vision';
 
@@ -81,6 +88,7 @@ const SecretProviderSchema = z.enum([
   'neon',
   'serper',
   'brave_search',
+  'elevenlabs',
 ]);
 const AIProviderSchema = z.enum(['nvidia', 'openrouter']);
 const SearchVerticalSchema = z.enum(['all', 'images', 'news', 'videos', 'maps']);
@@ -144,6 +152,13 @@ app.post('/api/secrets/:provider/test', async (req, res) => {
   } else if (provider === 'brave_search') {
     const r = await testBraveSearchConnection();
     result = { ok: r.ok, error: r.error, detail: { resultCount: r.resultCount } };
+  } else if (provider === 'elevenlabs') {
+    const r = await testElevenLabsConnection();
+    result = {
+      ok: r.ok,
+      error: r.error,
+      detail: { tier: r.tier, charactersRemaining: r.charactersRemaining },
+    };
   } else {
     const r = await testNeonConnection();
     result = { ok: r.ok, error: r.error, detail: { database: r.database, version: r.version } };
@@ -252,6 +267,90 @@ app.post('/api/voice/preview', async (req, res) => {
     ...parsed.data,
     res,
   });
+});
+
+// ElevenLabs Cloud TTS routes (real REST API via server-side encrypted secret)
+app.get('/api/voice/elevenlabs/status', async (_req, res) => {
+  res.json(await getElevenLabsStatus());
+});
+
+app.get('/api/voice/elevenlabs/voices', async (_req, res) => {
+  res.json(await listElevenLabsVoices());
+});
+
+const ElevenLabsSpeakSchema = z.object({
+  text: z.string().min(1).max(2500),
+  voiceId: z.string().max(64).optional(),
+  modelId: z.string().max(64).optional(),
+  speed: z.number().min(0.7).max(1.2).optional(),
+  stability: z.number().min(0).max(1).optional(),
+  similarityBoost: z.number().min(0).max(1).optional(),
+  style: z.number().min(0).max(1).optional(),
+});
+
+app.post('/api/voice/elevenlabs/speak', async (req, res) => {
+  const parsed = ElevenLabsSpeakSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid ElevenLabs synthesis request.' });
+    return;
+  }
+  await streamElevenLabsSpeech({
+    ...parsed.data,
+    res,
+  });
+});
+
+app.post('/api/voice/elevenlabs/preview', async (req, res) => {
+  const parsed = ElevenLabsSpeakSchema.safeParse({
+    ...req.body,
+    text:
+      typeof req.body?.text === 'string' && req.body.text.trim()
+        ? req.body.text.trim().slice(0, 400)
+        : 'I am VISION, speaking through ElevenLabs.',
+  });
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid ElevenLabs preview request.' });
+    return;
+  }
+  await streamElevenLabsSpeech({
+    ...parsed.data,
+    res,
+  });
+});
+
+// AI-Powered Visual Explanation Plan endpoint (schema-validated JSON only, zero JS execution)
+const VisualPlanRequestSchema = z.object({
+  topic: z.string().min(2).max(400),
+  provider: AIProviderSchema,
+  model: z.string().min(1).max(200),
+  nvidiaBaseUrl: z.string().max(400).optional(),
+  educationalLevel: z.enum(['beginner', 'intermediate', 'advanced']).optional(),
+});
+
+app.post('/api/visual/plan', async (req, res) => {
+  const parsed = VisualPlanRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid visual explanation plan request.' });
+    return;
+  }
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort();
+  };
+  res.on('close', onClose);
+  try {
+    const result = await generateVisualExplanationPlan({
+      ...parsed.data,
+      signal: ac.signal,
+    });
+    if (!result.ok) {
+      res.status(422).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, plan: result.plan });
+  } finally {
+    res.off('close', onClose);
+  }
 });
 
 app.get('/api/voice/stt/status', async (_req, res) => {

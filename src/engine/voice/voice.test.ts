@@ -14,7 +14,8 @@ import {
   isExplicitStandbyCommand,
 } from './WakeStandbyController';
 import { matchesWakePhrase, stripLeadingWakePhrase } from './LocalSpeechRecognizer';
-import { KokoroAudioPlayer } from './KokoroAudioPlayer';
+import { KokoroAudioPlayer, validateAudioMagicBytes } from './KokoroAudioPlayer';
+import { NoiseGateTracker } from './MicrophoneMonitor';
 import { DEFAULT_SETTINGS } from '../../utils/defaults';
 import { validateKokoroBridgeUrl } from '../../../server/kokoro';
 
@@ -174,5 +175,106 @@ describe('WakeStandbyController intent detection', () => {
     assert.equal(isEchoOfSpokenText('stop', spoken), false);
     assert.equal(isEchoOfSpokenText('go to sleep', spoken), false);
     assert.equal(isEchoOfSpokenText('what is the weather in Delhi', spoken), false);
+  });
+});
+
+describe('validateAudioMagicBytes', () => {
+  it('accepts valid WAV, MP3 (ID3 & frame sync), Ogg, and FLAC headers', () => {
+    const wav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+    assert.deepEqual(validateAudioMagicBytes(wav, 'audio/wav'), { valid: true, format: 'wav' });
+
+    const id3 = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00]);
+    assert.deepEqual(validateAudioMagicBytes(id3, 'audio/mpeg'), { valid: true, format: 'mp3' });
+
+    const sync = new Uint8Array([0xff, 0xfb, 0x90, 0x64]);
+    assert.deepEqual(validateAudioMagicBytes(sync, 'audio/mpeg'), { valid: true, format: 'mp3' });
+
+    const ogg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]);
+    assert.deepEqual(validateAudioMagicBytes(ogg, 'audio/ogg'), { valid: true, format: 'ogg' });
+
+    const flac = new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00]);
+    assert.deepEqual(validateAudioMagicBytes(flac, 'audio/flac'), { valid: true, format: 'flac' });
+  });
+
+  it('rejects empty, JSON, HTML, and unrecognized tiny payloads', () => {
+    assert.equal(validateAudioMagicBytes(new Uint8Array(0), 'audio/mpeg').valid, false);
+    const jsonBytes = new TextEncoder().encode('{"error":"quota exceeded"}');
+    assert.equal(validateAudioMagicBytes(jsonBytes, 'audio/mpeg').valid, false);
+    const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html>error</html>');
+    assert.equal(validateAudioMagicBytes(htmlBytes, 'audio/wav').valid, false);
+    const tiny = new Uint8Array([0x01, 0x02, 0x03]);
+    assert.equal(validateAudioMagicBytes(tiny, 'audio/mpeg').valid, false);
+  });
+});
+
+describe('NoiseGateTracker', () => {
+  it('ignores small ambient voices, room noise, and brief loud spikes while VISION speaks', () => {
+    const gate = new NoiseGateTracker(450);
+
+    // Small background voice / fan noise for 2 seconds while VISION speaks
+    for (let t = 0; t <= 2000; t += 50) {
+      const r = gate.update({
+        rms: 0.14,
+        mid: 0.12,
+        low: 0.08,
+        high: 0.05,
+        intensity: 0.13,
+        nowMs: t,
+        sensitivity: 0.65,
+        echoGuardActive: true,
+      });
+      assert.equal(r.speechOnset, false);
+    }
+
+    // Brief loud spike (e.g. door knock / cough lasting 200ms) while VISION speaks
+    for (let t = 2100; t <= 2300; t += 50) {
+      const r = gate.update({
+        rms: 0.65,
+        mid: 0.45,
+        low: 0.2,
+        high: 0.1,
+        intensity: 0.6,
+        nowMs: t,
+        sensitivity: 0.65,
+        echoGuardActive: true,
+      });
+      assert.equal(r.speechOnset, false);
+    }
+
+    // High-frequency hiss/click (non-vocal) even if sustained for 800ms
+    for (let t = 3000; t <= 3800; t += 50) {
+      const r = gate.update({
+        rms: 0.7,
+        mid: 0.08,
+        low: 0.05,
+        high: 0.75,
+        intensity: 0.5,
+        nowMs: t,
+        sensitivity: 0.65,
+        echoGuardActive: true,
+      });
+      assert.equal(r.speechOnset, false);
+    }
+  });
+
+  it('fires speechOnset only after sustained loud vocal-band speech during echoGuard', () => {
+    const gate = new NoiseGateTracker(450);
+    let triggeredAt: number | null = null;
+    for (let t = 0; t <= 900; t += 50) {
+      const r = gate.update({
+        rms: 0.62,
+        mid: 0.48,
+        low: 0.18,
+        high: 0.1,
+        intensity: 0.58,
+        nowMs: t,
+        sensitivity: 0.65,
+        echoGuardActive: true,
+      });
+      if (r.speechOnset && triggeredAt === null) {
+        triggeredAt = t;
+      }
+    }
+    assert.ok(triggeredAt !== null && triggeredAt >= 550);
   });
 });

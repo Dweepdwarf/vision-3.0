@@ -326,6 +326,59 @@ export interface KokoroSettings {
   serviceUrl: string;
 }
 
+export type TtsEngineId = 'elevenlabs' | 'kokoro';
+export type TtsFallbackMode = 'elevenlabs' | 'kokoro' | 'disabled';
+
+export interface ElevenLabsVoiceEntry {
+  id: string;
+  name: string;
+  category: string;
+  accent: string;
+  gender: string;
+  description: string;
+  previewUrl?: string;
+  source: 'api' | 'verified_catalog';
+}
+
+export interface ElevenLabsServiceStatus {
+  engine: 'elevenlabs';
+  configured: boolean;
+  reachable: boolean;
+  status: 'not_configured' | 'configured' | 'ready' | 'quota_exceeded' | 'unauthorized' | 'error';
+  message: string;
+  lastError: string | null;
+  tier: string | null;
+  characterCount: number | null;
+  characterLimit: number | null;
+  charactersRemaining: number | null;
+  lastLatencyMs: number | null;
+  requiresInternet: true;
+  billingNote: string;
+}
+
+export interface ElevenLabsSettings {
+  voiceId: string;
+  voiceName: string;
+  modelId: string;
+  speed: number; // 0.7 - 1.2
+  stability: number; // 0 - 1
+  similarityBoost: number; // 0 - 1
+  style: number; // 0 - 1
+}
+
+export interface DualTtsSettings {
+  primary: TtsEngineId;
+  fallback: TtsFallbackMode;
+  cooldownSec: number; // circuit breaker cooldown before retrying primary
+}
+
+export interface VisualSettings {
+  mode: import('../engine/visual/types').VisualMode;
+  showLabels: boolean;
+  defaultSpeed: number; // 0.5 - 2.0
+  preferAiPlanner: boolean;
+}
+
 export interface AudioMetricsFrame {
   rms: number; // 0..1 normalized real RMS volume
   peak: number; // 0..1 peak sample amplitude
@@ -381,6 +434,8 @@ export interface VoiceSettings {
   captions: CaptionSettings;
   reliability: VoiceReliabilitySettings;
   kokoro: KokoroSettings;
+  elevenlabs: ElevenLabsSettings;
+  dualTts: DualTtsSettings;
 }
 
 export type AIProviderId = 'nvidia' | 'openrouter';
@@ -389,7 +444,8 @@ export type SecretProviderId =
   | 'openrouter'
   | 'neon'
   | 'serper'
-  | 'brave_search';
+  | 'brave_search'
+  | 'elevenlabs';
 export type ConnectionStatus = 'not_configured' | 'configured' | 'verified' | 'failed';
 
 export interface ProviderSecretMeta {
@@ -630,6 +686,7 @@ export interface VisionSettings {
   voice: VoiceSettings;
   ai: AIProviderSettings;
   browser: BrowserSettings;
+  visual?: VisualSettings;
   identity?: IdentityPreference;
   navarasa?: NavarasaPreferences;
 }

@@ -48,6 +48,12 @@ import {
   type SphereDiagnosticsData,
   type SpherePhysicalSnapshot,
 } from './sphere';
+import {
+  VISIONVisualExplanationEngine,
+  type ProjectedVisualLabel,
+  type VisualExplanationPlan,
+  type VisualPlaybackSnapshot,
+} from './visual';
 
 export interface AtomicEngineState {
   appearance: AppearanceSettings;
@@ -169,6 +175,7 @@ export class AtomicParticleEngine {
   private readonly onTelemetry: (t: EngineTelemetry) => void;
   private readonly sampleAudioRef?: MutableRefObject<(() => Readonly<AudioMetricsFrame>) | undefined>;
   public readonly identity: VISIONIdentityController;
+  public readonly visualEngine = new VISIONVisualExplanationEngine();
 
   // Modular sub-engines
   private readonly universeEngine = new ParticleUniverseEngine();
@@ -324,6 +331,7 @@ export class AtomicParticleEngine {
 
     this.sphereGroup = new THREE.Group();
     this.scene.add(this.sphereGroup);
+    this.scene.add(this.visualEngine.factory.root);
 
     // Context loss & restoration safeguards
     this.contextLostHandler = (ev: Event) => {
@@ -691,7 +699,16 @@ export class AtomicParticleEngine {
       st.isAwake === false ||
       st.voiceEngineState === 'STANDBY' ||
       st.voiceEngineState === 'SLEEPING';
-    if (isDormant && this.assemblyLevel <= 0.006 && this.sleepLevel >= 0.94) {
+    const targetDisp = getDisintegrationTarget(st.disintegrationMode);
+    const disintegrationSettled = Math.abs(this.curDispersion - targetDisp) <= 0.03;
+    if (
+      isDormant &&
+      !this.visualEngine.isActive() &&
+      this.visualEngine.getOverlayOpacity() <= 0.01 &&
+      this.assemblyLevel <= 0.006 &&
+      this.sleepLevel >= 0.94 &&
+      disintegrationSettled
+    ) {
       this.renderPaused = true;
       this.rafId = null;
       return;
@@ -986,9 +1003,29 @@ export class AtomicParticleEngine {
       u.uSpeakingLevel.value = this.speakingLevel;
       u.uSleepLevel.value = this.sleepLevel;
       u.uListeningGlowGain.value = listenGlowGain;
-      u.uAssembly.value = this.assemblyLevel;
+      const visualFade = this.visualEngine.getOverlayOpacity();
+      u.uAssembly.value = this.assemblyLevel * Math.max(0.06, 1 - visualFade * 0.94);
       u.uGroundLocalY.value = -1.85 - (this.panY + this.stageOffsetY);
       this.calibratePointSizing(this.material, this.currentParticleCount);
+    }
+
+    // 7a-2. Advance AI-powered contextual visual explanation engine
+    this.visualEngine.update(dtSec, outEnergy * speakScale);
+    const visualFade = this.visualEngine.getOverlayOpacity();
+    if (this.points) {
+      this.points.visible = visualFade < 0.97;
+    }
+    const camCue = this.visualEngine.getCameraCue();
+    if (camCue && !this.isDragging) {
+      this.visualEngine.factory.root.position.set(
+        camCue.offset[0] * 0.5,
+        camCue.offset[1] * 0.5 + 0.36,
+        camCue.offset[2] * 0.5,
+      );
+      if (!this.userHasZoomed) {
+        const baseVisualDist = 8.4 / Math.max(0.65, Math.min(1.8, camCue.zoom));
+        this.targetCamDistance = clamp(baseVisualDist, 4.4, 11.8);
+      }
     }
 
     // 7b. Sync GPU-rendered perspective particle ground beneath VISION
@@ -1030,7 +1067,11 @@ export class AtomicParticleEngine {
 
     // 8. Sync orbital rings to live Colour Alchemy + assembly state
     const ringAssembly = clamp((this.assemblyLevel - 0.35) / 0.65, 0, 1);
-    const showOrbitals = pe.enableOrbitals && this.morphAmount < 0.72 && ringAssembly > 0.01;
+    const showOrbitals =
+      pe.enableOrbitals &&
+      this.morphAmount < 0.72 &&
+      ringAssembly > 0.01 &&
+      visualFade < 0.45;
     const [s0, s1, s2] = idOut.alchemy.stopRgb;
     for (let i = 0; i < this.orbitalRings.length; i++) {
       const ring = this.orbitalRings[i];
@@ -1044,7 +1085,10 @@ export class AtomicParticleEngine {
         i === 0 ? s1.b : s2.b,
       );
       ring.mat.uniforms.uOpacity.value =
-        (i === 0 ? 0.36 : i === 1 ? 0.26 : 0.18) * (1 - this.morphAmount * 0.9) * ringAssembly;
+        (i === 0 ? 0.36 : i === 1 ? 0.26 : 0.18) *
+        (1 - this.morphAmount * 0.9) *
+        ringAssembly *
+        Math.max(0, 1 - visualFade * 1.4);
       const ringScale = 0.85 + 0.15 * ringAssembly;
       ring.mesh.scale.setScalar(ringScale);
       ring.mesh.rotation.y += ring.spin * sim.orbitalSpeed * dtSec;
@@ -1476,6 +1520,35 @@ export class AtomicParticleEngine {
     };
   }
 
+  public setCameraZoomDelta(deltaDistance: number): void {
+    this.userHasZoomed = true;
+    this.targetCamDistance = clamp(this.targetCamDistance + deltaDistance, 3.4, 11.5);
+  }
+
+  public startVisualExplanation(plan: VisualExplanationPlan, defaultSpeed = 1.0): void {
+    this.userHasZoomed = false;
+    this.visualEngine.startPlan(plan, defaultSpeed);
+    this.wakeRenderLoop();
+  }
+
+  public stopVisualExplanation(): void {
+    this.visualEngine.stopAndRestoreSphere();
+    this.userHasZoomed = false;
+    this.fitCameraToBounds(this.activeBounds, false);
+    this.wakeRenderLoop();
+  }
+
+  public getVisualSnapshot(): VisualPlaybackSnapshot {
+    return this.visualEngine.getSnapshot();
+  }
+
+  public getProjectedVisualLabels(): ProjectedVisualLabel[] {
+    const w = this.container.clientWidth || 640;
+    const h = this.container.clientHeight || 480;
+    this.visualEngine.factory.root.updateMatrixWorld(true);
+    return this.visualEngine.projectLabels(this.camera, w, h);
+  }
+
   public dispose(): void {
     this.disposed = true;
     if (this.rafId !== null) {
@@ -1491,6 +1564,7 @@ export class AtomicParticleEngine {
     if (this.contextLostHandler) canvas.removeEventListener('webglcontextlost', this.contextLostHandler);
     if (this.contextRestoredHandler) canvas.removeEventListener('webglcontextrestored', this.contextRestoredHandler);
 
+    this.visualEngine.dispose();
     this.geometry?.dispose();
     this.material?.dispose();
     this.groundGeometry?.dispose();
