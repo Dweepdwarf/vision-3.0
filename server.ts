@@ -28,6 +28,7 @@ import {
 } from './server/db';
 import {
   listProviderModels,
+  runChatCompletionWithTools,
   streamChatCompletion,
   testAIProviderConnection,
 } from './server/ai';
@@ -643,6 +644,116 @@ app.post('/api/browser/fetch', async (req, res) => {
     res.status(400).json({
       error: err instanceof Error ? err.message.slice(0, 240) : 'Unable to fetch webpage.',
     });
+  }
+});
+
+app.post('/api/browser/inspect', async (req, res) => {
+  const parsed = z.object({ url: z.string().min(1).max(2048) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'A valid URL is required.' });
+    return;
+  }
+  try {
+    const page = await fetchAndExtractPage(parsed.data.url);
+    res.json({
+      url: page.finalUrl,
+      title: page.title,
+      description: page.description,
+      textContent: page.textContent,
+      headings: page.headings,
+      links: page.links.map((l, i) => ({ ref: `l${i + 1}`, text: l.text, url: l.url })),
+      buttons: page.buttons,
+      formFields: page.formFields,
+      iframeBlocked: page.iframeBlocked,
+      status: page.status,
+      favicon: page.favicon,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message.slice(0, 240) : 'Unable to inspect webpage.',
+    });
+  }
+});
+
+const BrowserAgentMessageSchema = z.object({
+  role: z.enum(['system', 'user', 'assistant', 'tool']),
+  content: z
+    .union([
+      z.string().max(40_000),
+      z.null(),
+      z.array(
+        z.union([
+          z.object({ type: z.literal('text'), text: z.string().max(20_000) }),
+          z.object({
+            type: z.literal('image_url'),
+            image_url: z.object({ url: z.string().max(2_000_000) }),
+          }),
+        ]),
+      ),
+    ])
+    .optional(),
+  tool_call_id: z.string().max(120).optional(),
+  tool_calls: z
+    .array(
+      z.object({
+        id: z.string().max(120),
+        type: z.literal('function'),
+        function: z.object({ name: z.string().max(120), arguments: z.string().max(8000) }),
+      }),
+    )
+    .optional(),
+});
+
+app.post('/api/ai/browser-agent', async (req, res) => {
+  const parsed = z
+    .object({
+      provider: AIProviderSchema,
+      model: z.string().min(1).max(200),
+      nvidiaBaseUrl: z.string().max(400).optional(),
+      messages: z.array(BrowserAgentMessageSchema).min(1).max(60),
+      tools: z.array(z.record(z.string(), z.unknown())).max(30),
+      temperature: z.number().min(0).max(2).optional(),
+      maxTokens: z.number().int().min(64).max(8000).optional(),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid browser-agent request payload.' });
+    return;
+  }
+
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort();
+  };
+  res.on('close', onClose);
+
+  try {
+    const out = await runChatCompletionWithTools({
+      provider: parsed.data.provider,
+      model: parsed.data.model,
+      nvidiaBaseUrl: parsed.data.nvidiaBaseUrl,
+      messages: parsed.data.messages.map((m) => ({
+        role: m.role,
+        content: m.content ?? '',
+        tool_call_id: m.tool_call_id,
+        tool_calls: m.tool_calls,
+      })),
+      tools: parsed.data.tools,
+      temperature: parsed.data.temperature,
+      maxTokens: parsed.data.maxTokens,
+      signal: ac.signal,
+    });
+    res.json(out);
+  } catch (err) {
+    const status = (err as Error & { statusCode?: number }).statusCode || 502;
+    if (!res.headersSent) {
+      res.status(status).json({
+        error: err instanceof Error ? err.message.slice(0, 260) : 'Browser agent request failed.',
+      });
+    }
+  } finally {
+    res.off('close', onClose);
   }
 });
 

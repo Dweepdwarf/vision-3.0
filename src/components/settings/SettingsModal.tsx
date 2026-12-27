@@ -4,6 +4,7 @@ import {
   Cpu,
   Database,
   Download,
+  FlaskConical,
   Globe,
   HeartPulse,
   Info,
@@ -43,7 +44,11 @@ import { EMOTION_LIST } from '../../engine/emotionEngine';
 import type { VisionAudioEngine } from '../../engine/AudioEngine';
 import { SecretsTab } from './SecretsTab';
 import { AIControlCentre } from './AIControlCentre';
+import type { VoiceLatencySnapshot, VoicePrivacyStatus } from '../../engine/voice';
 import { VoiceSettingsTab } from './VoiceSettingsTab';
+import { SphereDiagnosticsLab } from './SphereDiagnosticsLab';
+import type { NavarasaVector, SphereDiagnosticsData } from '../../engine/sphere';
+import type { MorphShapeId } from '../../engine/morphology/types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -81,8 +86,15 @@ interface SettingsModalProps {
   onTestVoice: (text: string) => Promise<{ ok: boolean; error?: string }>;
   onStopSpeaking?: () => void;
   voiceSessionState?: VoiceSessionState;
+  voicePrivacyStatus?: VoicePrivacyStatus;
+  voiceLatency?: VoiceLatencySnapshot;
   audioEngine?: VisionAudioEngine | null;
   neonConnected: boolean;
+  sphereDiagnostics?: SphereDiagnosticsData | null;
+  onApplyNavarasa?: (vector: Partial<NavarasaVector> | null, label: string) => void;
+  onApplyHexColor?: (hex: string, label?: string) => void;
+  onMorphShape?: (shape: MorphShapeId, reason?: string) => void;
+  onResetOriginalForm?: () => void;
 }
 
 const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof Sliders }> = [
@@ -95,6 +107,7 @@ const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof Slid
   { id: 'secrets', label: 'Secrets', icon: KeyRound },
   { id: 'database', label: 'Database & Memory', icon: Database },
   { id: 'browser', label: 'Browser', icon: Globe },
+  { id: 'diagnostics', label: 'Diagnostics Lab', icon: FlaskConical },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -132,8 +145,15 @@ export function SettingsModal({
   onTestVoice,
   onStopSpeaking,
   voiceSessionState = 'idle',
+  voicePrivacyStatus,
+  voiceLatency,
   audioEngine = null,
   neonConnected,
+  sphereDiagnostics = null,
+  onApplyNavarasa,
+  onApplyHexColor,
+  onMorphShape,
+  onResetOriginalForm,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
   const [newMemoryText, setNewMemoryText] = useState('');
@@ -508,22 +528,22 @@ export function SettingsModal({
                 <div>
                   <h3 className="text-base font-semibold text-slate-100">Atomic Particle Engine</h3>
                   <p className="mt-1 text-xs text-slate-400">
-                    GPU-accelerated shader simulation designed around a 10-million-atom capacity architecture with adaptive hardware scaling.
+                    Hardware-adaptive GPU shader simulation targeting up to 1,000,000 compact particles with real frame-time monitoring and VRAM safeguards.
                   </p>
                 </div>
 
                 {telemetry && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
-                      <div className="text-slate-500">Active GPU atoms</div>
-                      <div className="mt-1 font-mono-tabular text-sm font-medium text-slate-100">
-                        {telemetry.activeParticles.toLocaleString()}
+                      <div className="text-slate-500">Actually rendered</div>
+                      <div className="mt-1 font-mono-tabular text-sm font-medium text-emerald-300">
+                        {(telemetry.renderedParticles ?? telemetry.activeParticles).toLocaleString()}
                       </div>
                     </div>
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
-                      <div className="text-slate-500">Architecture target</div>
+                      <div className="text-slate-500">Configured target</div>
                       <div className="mt-1 font-mono-tabular text-sm font-medium text-slate-100">
-                        {(telemetry.targetCapacity / 1_000_000).toFixed(0)}M
+                        {(telemetry.configuredTarget ?? telemetry.targetCapacity).toLocaleString()}
                       </div>
                     </div>
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
@@ -535,7 +555,7 @@ export function SettingsModal({
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
                       <div className="text-slate-500">Backend</div>
                       <div className="mt-1 font-mono-tabular text-sm font-medium text-slate-100">
-                        {telemetry.backend}
+                        {telemetry.backend} {telemetry.isSoftwareGl ? '(SW)' : ''}
                       </div>
                     </div>
                   </div>
@@ -543,7 +563,7 @@ export function SettingsModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Quality preset</span>
+                    <span className="text-slate-300">Quality tier</span>
                     <select
                       value={settings.particleEngine.qualityPreset}
                       onChange={(e) =>
@@ -557,11 +577,12 @@ export function SettingsModal({
                       }
                       className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
                     >
-                      <option value="low">Low</option>
-                      <option value="balanced">Balanced</option>
-                      <option value="high">High</option>
-                      <option value="ultra">Ultra</option>
-                      <option value="adaptive">Adaptive</option>
+                      <option value="performance">Performance (50K)</option>
+                      <option value="balanced">Balanced (100K)</option>
+                      <option value="medium">Medium (250K)</option>
+                      <option value="high">High (500K)</option>
+                      <option value="ultra">Ultra (1,000,000)</option>
+                      <option value="adaptive">Adaptive (Auto-scaled)</option>
                     </select>
                   </label>
 
@@ -602,6 +623,83 @@ export function SettingsModal({
                   )}
                   {sliderRow('Sleep/wake transition speed', settings.particleEngine.sleepTransitionSpeed, 0.2, 2.5, 0.05, (v) =>
                     onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, sleepTransitionSpeed: v } })),
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-200">Physical Body &amp; Framing</span>
+                    <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settings.particleEngine.autoFraming !== false}
+                        onChange={(e) =>
+                          onUpdateSettings((p) => ({
+                            ...p,
+                            particleEngine: { ...p.particleEngine, autoFraming: e.target.checked },
+                          }))
+                        }
+                        className="accent-sky-400"
+                      />
+                      Auto-frame shapes
+                    </label>
+                  </div>
+                  {sliderRow('Body scale', settings.particleEngine.bodyScale ?? 1.0, 0.65, 1.45, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, bodyScale: v } })),
+                  )}
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+                    <span>Controls: Drag to orbit · Shift/Right-drag to pan · Click for energy wave · Scroll/Pinch to zoom · Double-click to reset view</span>
+                  </div>
+                </div>
+
+                <div className="space-y-4 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+                  <div className="text-xs font-medium text-slate-200">Mouse &amp; Trackpad Interaction</div>
+                  {sliderRow('Mouse sensitivity', settings.particleEngine.mouseSensitivity ?? 1.0, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, mouseSensitivity: v } })),
+                  )}
+                  {sliderRow('Particle attraction', settings.particleEngine.mouseAttraction ?? 0.45, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, mouseAttraction: v } })),
+                  )}
+                  {sliderRow('Particle repulsion', settings.particleEngine.mouseRepulsion ?? 0.65, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, mouseRepulsion: v } })),
+                  )}
+                  {sliderRow('Deformation & trail strength', settings.particleEngine.mouseDeformStrength ?? 0.75, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, mouseDeformStrength: v } })),
+                  )}
+                  {sliderRow('Interaction radius', settings.particleEngine.mouseRadius ?? 0.95, 0.3, 2.2, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, mouseRadius: v } })),
+                  )}
+                  {sliderRow('Rotation speed', settings.particleEngine.rotationSpeed ?? 1.0, 0.2, 2.5, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, rotationSpeed: v } })),
+                  )}
+                  {sliderRow('Orbit momentum', settings.particleEngine.momentum ?? 0.9, 0.0, 0.98, 0.02, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, momentum: v } })),
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-200">Speaking &amp; Shape Animation</span>
+                    <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settings.particleEngine.shapeSpecificAnimation !== false}
+                        onChange={(e) =>
+                          onUpdateSettings((p) => ({
+                            ...p,
+                            particleEngine: { ...p.particleEngine, shapeSpecificAnimation: e.target.checked },
+                          }))
+                        }
+                        className="accent-sky-400"
+                      />
+                      Shape-specific motion
+                    </label>
+                  </div>
+                  {sliderRow('Idle motion', settings.particleEngine.idleMotionIntensity ?? 1.0, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, idleMotionIntensity: v } })),
+                  )}
+                  {sliderRow('Speaking intensity', settings.particleEngine.speakingIntensity ?? 1.15, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, speakingIntensity: v } })),
                   )}
                 </div>
 
@@ -761,6 +859,93 @@ export function SettingsModal({
                     })}
                   </div>
                 </div>
+
+                {/* Navarasa & OKLCH Colour Alchemy Controls */}
+                <div className="space-y-3 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+                  <div className="text-xs font-medium text-slate-200">
+                    Navarasa &amp; OKLCH Colour Alchemy Tuning
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {sliderRow(
+                      'Colour alchemy intensity',
+                      settings.navarasa?.colourIntensity ?? 1.08,
+                      0.3,
+                      1.45,
+                      0.05,
+                      (v) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          navarasa: {
+                            restingColorHex: p.navarasa?.restingColorHex ?? '#3b82f6',
+                            colourIntensity: v,
+                            motionIntensity: p.navarasa?.motionIntensity ?? 1.0,
+                            voiceReactivity: p.navarasa?.voiceReactivity ?? 1.0,
+                            developerDiagnostics: p.navarasa?.developerDiagnostics ?? true,
+                            rasaPaletteOverrides: p.navarasa?.rasaPaletteOverrides ?? {},
+                          },
+                        })),
+                    )}
+                    {sliderRow(
+                      'Emotional motion intensity',
+                      settings.navarasa?.motionIntensity ?? 1.0,
+                      0.3,
+                      1.8,
+                      0.05,
+                      (v) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          navarasa: {
+                            restingColorHex: p.navarasa?.restingColorHex ?? '#3b82f6',
+                            colourIntensity: p.navarasa?.colourIntensity ?? 1.08,
+                            motionIntensity: v,
+                            voiceReactivity: p.navarasa?.voiceReactivity ?? 1.0,
+                            developerDiagnostics: p.navarasa?.developerDiagnostics ?? true,
+                            rasaPaletteOverrides: p.navarasa?.rasaPaletteOverrides ?? {},
+                          },
+                        })),
+                    )}
+                    {sliderRow(
+                      'Voice reactivity gain',
+                      settings.navarasa?.voiceReactivity ?? 1.0,
+                      0.0,
+                      1.8,
+                      0.05,
+                      (v) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          navarasa: {
+                            restingColorHex: p.navarasa?.restingColorHex ?? '#3b82f6',
+                            colourIntensity: p.navarasa?.colourIntensity ?? 1.08,
+                            motionIntensity: p.navarasa?.motionIntensity ?? 1.0,
+                            voiceReactivity: v,
+                            developerDiagnostics: p.navarasa?.developerDiagnostics ?? true,
+                            rasaPaletteOverrides: p.navarasa?.rasaPaletteOverrides ?? {},
+                          },
+                        })),
+                    )}
+                    <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-500/15 bg-[#080e1c] px-3 py-2 text-xs">
+                      <span className="text-slate-300">Default resting colour</span>
+                      <input
+                        type="color"
+                        value={settings.navarasa?.restingColorHex ?? '#3b82f6'}
+                        onChange={(e) =>
+                          onUpdateSettings((p) => ({
+                            ...p,
+                            navarasa: {
+                              restingColorHex: e.target.value,
+                              colourIntensity: p.navarasa?.colourIntensity ?? 1.08,
+                              motionIntensity: p.navarasa?.motionIntensity ?? 1.0,
+                              voiceReactivity: p.navarasa?.voiceReactivity ?? 1.0,
+                              developerDiagnostics: p.navarasa?.developerDiagnostics ?? true,
+                              rasaPaletteOverrides: p.navarasa?.rasaPaletteOverrides ?? {},
+                            },
+                          }))
+                        }
+                        className="h-7 w-10 cursor-pointer rounded border border-white/15 bg-transparent"
+                      />
+                    </label>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -771,6 +956,8 @@ export function SettingsModal({
                 onTestVoice={onTestVoice}
                 onStopSpeaking={onStopSpeaking ?? (() => undefined)}
                 voiceSessionState={voiceSessionState}
+                voicePrivacyStatus={voicePrivacyStatus}
+                voiceLatency={voiceLatency}
                 audioEngine={audioEngine}
               />
             )}
@@ -1010,6 +1197,16 @@ export function SettingsModal({
                   </div>
                 </div>
               </div>
+            )}
+
+            {category === 'diagnostics' && (
+              <SphereDiagnosticsLab
+                diagnostics={sphereDiagnostics ?? null}
+                onApplyNavarasa={(vec, label) => onApplyNavarasa?.(vec, label)}
+                onApplyHexColor={(hex, label) => onApplyHexColor?.(hex, label)}
+                onMorphShape={(shape, reason) => onMorphShape?.(shape, reason)}
+                onResetOriginal={() => onResetOriginalForm?.()}
+              />
             )}
 
             {category === 'about' && (

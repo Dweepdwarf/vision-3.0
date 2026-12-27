@@ -64,7 +64,14 @@ export interface AppearanceSettings {
   backgroundStyle: 'matte_black' | 'deep_navy' | 'obsidian_radial';
 }
 
-export type ParticleQualityPreset = 'low' | 'balanced' | 'high' | 'ultra' | 'adaptive';
+export type ParticleQualityPreset =
+  | 'low'
+  | 'performance'
+  | 'balanced'
+  | 'medium'
+  | 'high'
+  | 'ultra'
+  | 'adaptive';
 
 export type DisintegrationMode =
   | 'none'
@@ -89,6 +96,21 @@ export interface ParticleEngineSettings {
   enableTrails: boolean;
   enableWaves: boolean;
   enableOrbitals: boolean;
+  // Physical body framing
+  bodyScale?: number; // 0.65 - 1.45
+  autoFraming?: boolean;
+  // Full mouse & trackpad interaction
+  mouseSensitivity?: number; // 0.0 - 2.0
+  mouseAttraction?: number; // 0.0 - 2.0
+  mouseRepulsion?: number; // 0.0 - 2.0
+  mouseDeformStrength?: number; // 0.0 - 2.0
+  mouseRadius?: number; // 0.3 - 2.2
+  rotationSpeed?: number; // 0.2 - 2.5
+  momentum?: number; // 0.0 - 1.0
+  // Speech & shape animation
+  idleMotionIntensity?: number; // 0.0 - 2.0
+  speakingIntensity?: number; // 0.0 - 2.0
+  shapeSpecificAnimation?: boolean;
 }
 
 export interface EmotionVisualMapping {
@@ -238,6 +260,11 @@ export interface VoiceSettings {
   microphoneId: string;
   sensitivity: number; // 0.1 - 1.0 input VAD / reactivity sensitivity
   mode: VoiceMode;
+  operatingMode?: 'always_on_wake' | 'continuous' | 'push_to_talk';
+  inactivityTimeoutSec?: number; // 10 - 180 seconds before returning to standby
+  ackPhrase?: string; // local acknowledgement spoken immediately after wake word
+  localAckEnabled?: boolean; // zero-cloud local acknowledgement speech + chime
+  minimizeToTray?: boolean; // optional Windows desktop tray mode (user-controlled)
   language: VoiceLanguage;
   autoSpeak: boolean;
   wakeWordEnabled: boolean;
@@ -471,6 +498,28 @@ export interface BrowserSettings {
   downloadLocation: string;
 }
 
+export interface NavarasaPreferences {
+  restingColorHex: string;
+  colourIntensity: number; // 0.3 - 1.45
+  motionIntensity: number; // 0.3 - 1.8
+  voiceReactivity: number; // 0.0 - 1.8
+  developerDiagnostics: boolean;
+  rasaPaletteOverrides: Partial<
+    Record<
+      | 'shringara'
+      | 'hasya'
+      | 'karuna'
+      | 'raudra'
+      | 'vira'
+      | 'bhayanaka'
+      | 'bibhatsa'
+      | 'adbhuta'
+      | 'shanta',
+      { primary?: string; secondary?: string; accent?: string }
+    >
+  >;
+}
+
 export interface VisionSettings {
   general: GeneralSettings;
   appearance: AppearanceSettings;
@@ -480,6 +529,7 @@ export interface VisionSettings {
   ai: AIProviderSettings;
   browser: BrowserSettings;
   identity?: IdentityPreference;
+  navarasa?: NavarasaPreferences;
 }
 
 export type SearchVertical = 'all' | 'images' | 'news' | 'videos' | 'maps';
@@ -719,6 +769,7 @@ export type SettingsCategory =
   | 'secrets'
   | 'database'
   | 'browser'
+  | 'diagnostics'
   | 'about';
 
 export type PhysicalShapeId =
@@ -893,6 +944,17 @@ export interface VisionIdentityContext {
 export interface EngineTelemetry {
   activeParticles: number;
   targetCapacity: number;
+  configuredTarget?: number;
+  allocatedParticles?: number;
+  renderedParticles?: number;
+  frameTimeMs?: number;
+  qualityLevel?: ParticleQualityPreset;
+  estimatedGpuMemoryBytes?: number;
+  vramBudgetBytes?: number;
+  dominantRasa?: string;
+  secondaryRasa?: string | null;
+  fusionLabel?: string;
+  motionMode?: string;
   fps: number;
   backend: 'WebGL2' | 'WebGPU';
   isSoftwareGl: boolean;
@@ -902,6 +964,7 @@ export interface EngineTelemetry {
   colorProfile?: ColourProfileId;
   primaryColor?: string;
   secondaryColor?: string;
+  accentColor?: string;
   transitionActive?: boolean;
   morphShape?: string;
   morphLabel?: string;

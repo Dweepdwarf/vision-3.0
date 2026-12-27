@@ -593,6 +593,43 @@ export class VisionAudioEngine {
     return { energy: f.intensity, bass: f.low, mid: f.mid, high: f.high };
   }
 
+  /** Samples strictly the microphone pipeline (never mixes with speaker output). */
+  public sampleMicMetrics(): Readonly<AudioMetricsFrame> {
+    return this.sampleMetrics('mic');
+  }
+
+  /** Samples strictly the speaker TTS output pipeline (never mixes with microphone). */
+  public sampleOutputMetrics(): Readonly<AudioMetricsFrame> {
+    return this.sampleMetrics('output');
+  }
+
+  /** Returns live honest audio-pipeline diagnostics for the Diagnostics Lab & AI bridge. */
+  public getDiagnostics(): {
+    source: 'none' | 'mic' | 'output';
+    micActive: boolean;
+    outputActive: boolean;
+    workletActive: boolean;
+    rms: number;
+    peak: number;
+    low: number;
+    mid: number;
+    high: number;
+    voiceActive: boolean;
+  } {
+    return {
+      source: this.frame.source,
+      micActive: this.isMicActive(),
+      outputActive: this.isPlayingOutput(),
+      workletActive: this.isWorkletActive(),
+      rms: Number(this.frame.rms.toFixed(3)),
+      peak: Number(this.frame.peak.toFixed(3)),
+      low: Number(this.frame.low.toFixed(3)),
+      mid: Number(this.frame.mid.toFixed(3)),
+      high: Number(this.frame.high.toFixed(3)),
+      voiceActive: this.frame.voiceActive,
+    };
+  }
+
   public dispose(): void {
     this.stopMicrophone();
     this.stopPreview();

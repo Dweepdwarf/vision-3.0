@@ -345,6 +345,8 @@ export function geometryToParticles(
     partIds.byteLength +
     sizes.byteLength;
 
+  const boundingBox = computeBoundingBox(positions, count);
+
   return {
     shapeId: mesh.shapeId,
     label: mesh.label,
@@ -358,10 +360,306 @@ export function geometryToParticles(
     partIds,
     sizes,
     headCenter: mesh.headCenter,
-    boundsRadius: mesh.boundsRadius,
+    boundsRadius: Math.max(boundingBox.radius, mesh.boundsRadius * 0.65),
+    boundingBox,
     generationMs: Math.max(0.01, endMs - startMs),
     memoryBytes,
     source: mesh.source,
     note: mesh.note,
+  };
+}
+
+/**
+ * Computes an exact axis-aligned bounding box and bounding sphere radius
+ * from a packed XYZ position Float32Array.
+ */
+export function computeBoundingBox(
+  positions: Float32Array,
+  count: number,
+): import('./types').ShapeBoundingBox {
+  const safeCount = Math.max(1, Math.min(count, Math.floor(positions.length / 3)));
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < safeCount; i++) {
+    const i3 = i * 3;
+    const x = positions[i3];
+    const y = positions[i3 + 1];
+    const z = positions[i3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+
+  if (!Number.isFinite(minX)) {
+    return {
+      min: [-1, -1, -1],
+      max: [1, 1, 1],
+      center: [0, 0, 0],
+      size: [2, 2, 2],
+      radius: 1.5,
+    };
+  }
+
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  const sx = Math.max(0.01, maxX - minX);
+  const sy = Math.max(0.01, maxY - minY);
+  const sz = Math.max(0.01, maxZ - minZ);
+  const radius = Math.max(0.25, Math.hypot(sx, sy, sz) * 0.5);
+
+  return {
+    min: [minX, minY, minZ],
+    max: [maxX, maxY, maxZ],
+    center: [cx, cy, cz],
+    size: [sx, sy, sz],
+    radius,
+  };
+}
+
+/**
+ * Area-weighted barycentric triangle surface sampler for converting any indexed
+ * 3D mesh (e.g. GLTF/OBJ/procedural BufferGeometry) into a uniform-density
+ * ParticleTargetCloud normalized to VISION's world coordinate scale.
+ */
+export function sampleIndexedMeshToParticleCloud(params: {
+  vertices: Float32Array;
+  indices: Uint32Array | Uint16Array;
+  particleCount: number;
+  label: string;
+  shapeId?: import('./types').MorphShapeId;
+  category?: import('./types').MorphShapeCategory;
+  motionProfile?: import('./types').MotionProfileId;
+  color?: [number, number, number];
+  colorBlend?: number;
+  targetHeight?: number;
+}): ParticleTargetCloud {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const count = Math.max(100, Math.floor(params.particleCount));
+  const verts = params.vertices;
+  const idx = params.indices;
+  const triCount = Math.max(1, Math.floor(idx.length / 3));
+
+  const areas = new Float64Array(triCount);
+  let totalArea = 0;
+  for (let t = 0; t < triCount; t++) {
+    const a = idx[t * 3] * 3;
+    const b = idx[t * 3 + 1] * 3;
+    const c = idx[t * 3 + 2] * 3;
+    const abx = verts[b] - verts[a];
+    const aby = verts[b + 1] - verts[a + 1];
+    const abz = verts[b + 2] - verts[a + 2];
+    const acx = verts[c] - verts[a];
+    const acy = verts[c + 1] - verts[a + 1];
+    const acz = verts[c + 2] - verts[a + 2];
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    const area = Math.hypot(cx, cy, cz) * 0.5;
+    totalArea += area;
+    areas[t] = totalArea;
+  }
+
+  const positions = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const colorBlend = new Float32Array(count);
+  const partIds = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const col = params.color ?? [0.45, 0.72, 1.0];
+  const blend = params.colorBlend ?? 0.35;
+
+  for (let i = 0; i < count; i++) {
+    const targetArea = ((i + 0.5) / count) * (totalArea || 1);
+    let lo = 0;
+    let hi = triCount - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (areas[mid] < targetArea) lo = mid + 1;
+      else hi = mid;
+    }
+    const a = idx[lo * 3] * 3;
+    const b = idx[lo * 3 + 1] * 3;
+    const c = idx[lo * 3 + 2] * 3;
+
+    let r1 = Math.sqrt(hash(i * 1.71 + lo * 0.13));
+    let r2 = hash(i * 3.19 + lo * 0.27 + 9.4);
+    if (r1 + r2 > 1) {
+      r1 = 1 - r1;
+      r2 = 1 - r2;
+    }
+    const w0 = 1 - r1 - r2;
+    const i3 = i * 3;
+    positions[i3] = verts[a] * w0 + verts[b] * r1 + verts[c] * r2;
+    positions[i3 + 1] = verts[a + 1] * w0 + verts[b + 1] * r1 + verts[c + 1] * r2;
+    positions[i3 + 2] = verts[a + 2] * w0 + verts[b + 2] * r1 + verts[c + 2] * r2;
+
+    const abx = verts[b] - verts[a];
+    const aby = verts[b + 1] - verts[a + 1];
+    const abz = verts[b + 2] - verts[a + 2];
+    const acx = verts[c] - verts[a];
+    const acy = verts[c + 1] - verts[a + 1];
+    const acz = verts[c + 2] - verts[a + 2];
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    normals[i3] = nx / nLen;
+    normals[i3 + 1] = ny / nLen;
+    normals[i3 + 2] = nz / nLen;
+
+    colors[i3] = col[0];
+    colors[i3 + 1] = col[1];
+    colors[i3 + 2] = col[2];
+    colorBlend[i] = blend;
+    partIds[i] = 0;
+    sizes[i] = 1.0;
+  }
+
+  // Center & normalize scale cleanly
+  const rawBox = computeBoundingBox(positions, count);
+  const maxDim = Math.max(0.001, rawBox.size[0], rawBox.size[1], rawBox.size[2]);
+  const scale = (params.targetHeight ?? 2.8) / maxDim;
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    positions[i3] = (positions[i3] - rawBox.center[0]) * scale;
+    positions[i3 + 1] = (positions[i3 + 1] - rawBox.center[1]) * scale;
+    positions[i3 + 2] = (positions[i3 + 2] - rawBox.center[2]) * scale;
+  }
+  const boundingBox = computeBoundingBox(positions, count);
+  const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  return {
+    shapeId: params.shapeId ?? 'custom',
+    label: params.label,
+    category: params.category ?? 'custom',
+    motionProfile: params.motionProfile ?? 'abstract',
+    particleCount: count,
+    positions,
+    normals,
+    colors,
+    colorBlend,
+    partIds,
+    sizes,
+    headCenter: [0, boundingBox.max[1] * 0.72, 0],
+    boundsRadius: boundingBox.radius,
+    boundingBox,
+    generationMs: Math.max(0.01, endMs - startMs),
+    memoryBytes:
+      positions.byteLength +
+      normals.byteLength +
+      colors.byteLength +
+      colorBlend.byteLength +
+      partIds.byteLength +
+      sizes.byteLength,
+    source: 'mesh_surface',
+    note: 'Sampled uniformly from indexed mesh triangles via area-weighted barycentric sampling.',
+  };
+}
+
+/**
+ * Converts RGBA image pixels into a depth-layered volumetric 3D particle cloud,
+ * skipping transparent/dark background pixels and preserving original colour cues.
+ */
+export function sampleImageDataToParticleCloud(params: {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  particleCount: number;
+  label: string;
+  alphaThreshold?: number;
+  depthRelief?: number;
+}): ParticleTargetCloud {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const count = Math.max(100, Math.floor(params.particleCount));
+  const w = Math.max(1, params.width);
+  const h = Math.max(1, params.height);
+  const alphaMin = params.alphaThreshold ?? 32;
+  const depthRelief = params.depthRelief ?? 0.45;
+
+  const activePixels: number[] = [];
+  for (let p = 0; p < w * h; p++) {
+    const a = params.rgba[p * 4 + 3];
+    const r = params.rgba[p * 4];
+    const g = params.rgba[p * 4 + 1];
+    const b = params.rgba[p * 4 + 2];
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (a >= alphaMin && luma > 10) activePixels.push(p);
+  }
+
+  const positions = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const colorBlend = new Float32Array(count);
+  const partIds = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const aspect = w / h;
+  const spanY = 2.6;
+  const spanX = spanY * aspect;
+
+  if (activePixels.length > 0) {
+    for (let i = 0; i < count; i++) {
+      const pIdx = activePixels[Math.floor(hash(i * 1.93 + 3.1) * activePixels.length)];
+      const px = pIdx % w;
+      const py = Math.floor(pIdx / w);
+      const r = params.rgba[pIdx * 4] / 255;
+      const g = params.rgba[pIdx * 4 + 1] / 255;
+      const b = params.rgba[pIdx * 4 + 2] / 255;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const jx = (hash(i * 4.17) - 0.5) / w;
+      const jy = (hash(i * 5.23) - 0.5) / h;
+      const side = hash(i * 7.11) > 0.5 ? 1 : -1;
+      const i3 = i * 3;
+      positions[i3] = ((px / w) - 0.5 + jx) * spanX;
+      positions[i3 + 1] = (0.5 - (py / h) + jy) * spanY;
+      positions[i3 + 2] = side * (luma * depthRelief * 0.5 + hash(i * 2.81) * 0.08);
+      normals[i3] = 0;
+      normals[i3 + 1] = 0;
+      normals[i3 + 2] = side;
+      colors[i3] = r;
+      colors[i3 + 1] = g;
+      colors[i3 + 2] = b;
+      colorBlend[i] = 0.85;
+      partIds[i] = 0;
+      sizes[i] = 0.95;
+    }
+  }
+
+  const boundingBox = computeBoundingBox(positions, count);
+  const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  return {
+    shapeId: 'custom',
+    label: params.label,
+    category: 'custom',
+    motionProfile: 'abstract',
+    particleCount: count,
+    positions,
+    normals,
+    colors,
+    colorBlend,
+    partIds,
+    sizes,
+    headCenter: [0, boundingBox.max[1] * 0.5, 0],
+    boundsRadius: boundingBox.radius,
+    boundingBox,
+    generationMs: Math.max(0.01, endMs - startMs),
+    memoryBytes:
+      positions.byteLength +
+      normals.byteLength +
+      colors.byteLength +
+      colorBlend.byteLength +
+      partIds.byteLength +
+      sizes.byteLength,
+    source: 'image_cloud',
+    note: 'Converted from RGBA image silhouette with luminance depth extrusion.',
   };
 }

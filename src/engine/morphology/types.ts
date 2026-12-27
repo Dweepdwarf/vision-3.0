@@ -9,40 +9,79 @@ export type MorphShapeCategory =
   | 'humanoid'
   | 'custom';
 
-export type MorphShapeId =
+/**
+ * Known built-in high-detail procedural shape IDs.
+ * NOTE: Transformations are NOT restricted to this union — any natural-language
+ * string can be routed into the universal ShapeGenerationEngine via `custom`
+ * (or `(string & {})` where API inputs accept open-ended descriptions).
+ */
+export type BuiltinMorphShapeId =
   | 'atomic_sphere'
+  | 'man'
+  | 'woman'
+  | 'human'
+  | 'face'
+  | 'silhouette'
   | 'panda'
   | 'tiger'
+  | 'lion'
   | 'wolf'
+  | 'horse'
+  | 'whale'
+  | 'shark'
+  | 'dolphin'
   | 'eagle'
+  | 'owl'
+  | 'phoenix'
   | 'butterfly'
   | 'elephant'
   | 'cat'
   | 'dog'
   | 'dragon'
+  | 'robot'
+  | 'angel'
   | 'car'
   | 'aircraft'
+  | 'spacecraft'
+  | 'rocket'
   | 'clock'
+  | 'sword'
+  | 'guitar'
+  | 'crown'
   | 'flower'
   | 'building'
-  | 'spacecraft'
+  | 'castle'
+  | 'pyramid'
   | 'tree'
+  | 'mushroom'
   | 'mountain'
+  | 'ocean_wave'
   | 'planet'
   | 'galaxy'
   | 'flame'
+  | 'heart'
+  | 'star'
   | 'torus'
   | 'spiral'
   | 'fractal'
   | 'helix'
   | 'cube'
-  | 'face'
-  | 'silhouette'
+  | 'abstract_sculpture'
   | 'custom';
+
+export type MorphShapeId = BuiltinMorphShapeId;
+
+export interface ShapeBoundingBox {
+  min: [number, number, number];
+  max: [number, number, number];
+  center: [number, number, number];
+  size: [number, number, number];
+  radius: number;
+}
 
 /**
  * Numeric semantic part IDs passed directly to GPU vertex/fragment shaders
- * so ears, eyes, mouth, wings, petals, spiral arms, and rings animate cleanly.
+ * so ears, eyes, mouth, wings, petals, spiral arms, arms, and rings animate cleanly.
  */
 export const PART_ID = {
   body: 0,
@@ -66,14 +105,19 @@ export const PART_ID = {
   dark_marking: 18,
   wheel: 19,
   flame: 20,
+  upper_body: 21,
+  arm_left: 22,
+  arm_right: 23,
 } as const;
 
 export type SemanticPartId = (typeof PART_ID)[keyof typeof PART_ID];
 
 export type MotionProfileId =
   | 'atomic'
+  | 'humanoid'
   | 'panda'
   | 'quadruped'
+  | 'aquatic'
   | 'butterfly'
   | 'bird'
   | 'dragon'
@@ -121,7 +165,6 @@ export interface GeometryPrimitive {
   color: [number, number, number]; // linear-ish sRGB 0..1
   colorBlend: number; // 0 = VISION tint, 1 = anatomical colour
   sizeScale: number;
-  // Optional extra parameters for parametric shapes
   paramA?: number;
   paramB?: number;
   paramC?: number;
@@ -134,8 +177,9 @@ export interface ProceduralMeshData {
   motionProfile: MotionProfileId;
   primitives: GeometryPrimitive[];
   boundsRadius: number;
+  boundingBox?: ShapeBoundingBox;
   headCenter: [number, number, number];
-  source: 'procedural' | 'external_asset' | 'fallback';
+  source: 'procedural' | 'mesh_surface' | 'image_cloud' | 'external_asset' | 'fallback';
   note?: string;
 }
 
@@ -157,9 +201,10 @@ export interface ParticleTargetCloud {
   sizes: Float32Array; // count
   headCenter: [number, number, number];
   boundsRadius: number;
+  boundingBox: ShapeBoundingBox;
   generationMs: number;
   memoryBytes: number;
-  source: 'procedural' | 'external_asset' | 'fallback';
+  source: 'procedural' | 'mesh_surface' | 'image_cloud' | 'external_asset' | 'fallback';
   note?: string;
 }
 
@@ -188,6 +233,7 @@ export interface ProceduralMotionFrame {
   bodyBob: number;
   bodyBounce: number;
   earTwitch: number;
+  gestureArm: number; // subtle speaking arm/shoulder emphasis for humanoids
   spiralSpin: number;
   planetSpin: number;
   flameFlicker: number;
@@ -204,27 +250,17 @@ export interface SpeechMotionDelta {
 }
 
 export interface ParticleUniverseMetrics {
-  /** Designed addressable universe capacity (hierarchical octree virtual slots). */
   universeCapacity: number;
-  /** Typed-array particle capacity currently allocated in CPU/GPU staging pools. */
   allocatedCapacity: number;
-  /** Exact particles resident in GPU vertex buffers right now. */
   residentGpuParticles: number;
-  /** Active particles being simulated in the current morph/animation pass. */
   activeSimulatedParticles: number;
-  /** Exact particles drawn in the latest rendered frame after LOD/culling. */
   renderedThisFrame: number;
-  /** Chunk geometry summary. */
   totalChunks: number;
   residentChunks: number;
   chunkSize: number;
-  /** Estimated VRAM bytes used by particle buffers. */
   estimatedGpuMemoryBytes: number;
-  /** Real hardware backend acquired (WebGPU only if adapter+device actually created). */
   backend: 'WebGPU' | 'WebGL2';
-  /** Active quality preset / budget tier. */
   qualityTier: 'eco' | 'balanced' | 'high' | 'ultra' | 'adaptive';
-  /** Rolling frame rate & last target generation time. */
   fps: number;
   lastTransformMs: number;
 }

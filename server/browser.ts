@@ -167,13 +167,69 @@ function detectIframeBlocked(headers: Headers): boolean {
   return false;
 }
 
+function extractHeadings(html: string): Array<{ level: number; text: string }> {
+  const headings: Array<{ level: number; text: string }> = [];
+  const rx = /<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html)) && headings.length < 20) {
+    const text = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    if (text) headings.push({ level: Number(m[1].slice(1)) || 2, text: text.slice(0, 140) });
+  }
+  return headings;
+}
+
+function extractButtons(html: string): Array<{ ref: string; tag: string; role: string; label: string; text: string; consequential: boolean }> {
+  const out: Array<{ ref: string; tag: string; role: string; label: string; text: string; consequential: boolean }> = [];
+  const rx = /<button\b[^>]*>([\s\S]*?)<\/button>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html)) && out.length < 20) {
+    const label = decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 100);
+    if (!label) continue;
+    const consequential = /\b(send|post|publish|delete|remove|buy|pay|checkout|submit|confirm|log\s?out|sign\s?out)\b/i.test(label);
+    out.push({ ref: `b${out.length + 1}`, tag: 'button', role: 'button', label, text: label, consequential });
+  }
+  return out;
+}
+
+function extractFormFields(html: string): Array<{ ref: string; tag: string; role: string; type?: string; label: string; text: string; name?: string; sensitive: boolean }> {
+  const out: Array<{ ref: string; tag: string; role: string; type?: string; label: string; text: string; name?: string; sensitive: boolean }> = [];
+  const rx = /<(input|textarea|select)\b([^>]*)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html)) && out.length < 18) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2] || '';
+    const type = (attrs.match(/\btype=["']([^"']+)["']/i)?.[1] || '').toLowerCase();
+    if (type === 'hidden' || type === 'submit' || type === 'button') continue;
+    const name = attrs.match(/\bname=["']([^"']+)["']/i)?.[1];
+    const placeholder = attrs.match(/\bplaceholder=["']([^"']+)["']/i)?.[1];
+    const aria = attrs.match(/\baria-label=["']([^"']+)["']/i)?.[1];
+    const combined = `${type} ${name || ''} ${placeholder || ''} ${aria || ''}`;
+    const sensitive = type === 'password' || /password|passwd|secret|token|cvv|card|otp|pin/i.test(combined);
+    const label = decodeHtmlEntities((aria || placeholder || name || tag).trim()).slice(0, 100);
+    out.push({
+      ref: `f${out.length + 1}`,
+      tag,
+      role: tag === 'select' ? 'combobox' : 'textbox',
+      type: type || undefined,
+      label,
+      text: sensitive ? '[REDACTED SENSITIVE FIELD]' : '',
+      name,
+      sensitive,
+    });
+  }
+  return out;
+}
+
 export interface FetchedPageResult {
   finalUrl: string;
   title: string;
   description: string;
   excerpt: string;
   textContent: string;
+  headings: Array<{ level: number; text: string }>;
   links: Array<{ text: string; url: string }>;
+  buttons: Array<{ ref: string; tag: string; role: string; label: string; text: string; consequential: boolean }>;
+  formFields: Array<{ ref: string; tag: string; role: string; type?: string; label: string; text: string; name?: string; sensitive: boolean }>;
   contentType: string;
   status: number;
   favicon?: string;
@@ -243,7 +299,10 @@ export async function fetchAndExtractPage(
   const title = isHtml ? extractTitle(bodyText, currentUrl.hostname) : currentUrl.hostname;
   const description = isHtml ? extractMetaDescription(bodyText) : '';
   const textContent = isHtml ? extractReadableText(bodyText) : bodyText.slice(0, 12_000);
+  const headings = isHtml ? extractHeadings(bodyText) : [];
   const links = isHtml ? extractLinks(bodyText, currentUrl.toString()) : [];
+  const buttons = isHtml ? extractButtons(bodyText) : [];
+  const formFields = isHtml ? extractFormFields(bodyText) : [];
   const favicon = isHtml ? extractFavicon(bodyText, currentUrl.toString()) : undefined;
   const publishedDate = isHtml ? extractPublishedDate(bodyText) : undefined;
   const sourceName = isHtml
@@ -256,7 +315,10 @@ export async function fetchAndExtractPage(
     description,
     excerpt: textContent.slice(0, 1600),
     textContent,
+    headings,
     links,
+    buttons,
+    formFields,
     contentType,
     status: response.status,
     favicon,

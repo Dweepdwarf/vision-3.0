@@ -4,6 +4,8 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  Clock,
+  Download,
   Globe,
   Home,
   Info,
@@ -14,9 +16,12 @@ import {
   Plus,
   RotateCw,
   Search,
+  ShieldAlert,
   Sparkles,
   Star,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   AISearchResult,
@@ -39,6 +44,16 @@ import {
   SearchIntelligencePanel,
   type IntelligenceTabMode,
 } from './SearchIntelligencePanel';
+import { BrowserAssistantBar } from './BrowserAssistantBar';
+import type {
+  BrowserTaskPlan,
+  PendingConfirmation,
+} from '../engine/browser/types';
+import type {
+  ElectronDownloadSnapshot,
+  ElectronPermissionPrompt,
+} from '../types/electron';
+import type { HistoryItem } from '../types/vision';
 
 interface BrowserPanelProps {
   tabs: BrowserTab[];
@@ -100,6 +115,26 @@ interface BrowserPanelProps {
   researchState: DeepResearchProgressState;
   onStartResearch: (objective: string) => void;
   onCancelResearch: () => void;
+  // Enhanced browser engine props
+  history?: HistoryItem[];
+  downloads?: ElectronDownloadSnapshot[];
+  permissionPrompt?: ElectronPermissionPrompt | null;
+  onRespondPermission?: (reqId: string, granted: boolean) => void;
+  onZoomChange?: (tabId: string, factor: number) => void;
+  zoomByTab?: Record<string, number>;
+  findMatchInfo?: { tabId: string; activeMatchOrdinal: number; matches: number } | null;
+  browserTaskPlan?: BrowserTaskPlan | null;
+  pendingConfirmations?: PendingConfirmation[];
+  onRunBrowserTask?: (prompt: string) => void;
+  onStopBrowserTask?: () => void;
+  onConfirmBrowserAction?: (confirmationId: string) => void;
+  onDenyBrowserAction?: (confirmationId: string) => void;
+  onSummarizeActiveTab?: () => void;
+  onExplainSelection?: () => void;
+  onCompareOpenTabs?: () => void;
+  lastAgentReply?: string | null;
+  lastAgentNote?: string | null;
+  onClearAgentReply?: () => void;
 }
 
 function TabFavicon({ src, isLoading }: { src?: string; isLoading?: boolean }) {
@@ -231,6 +266,25 @@ export function BrowserPanel({
   researchState,
   onStartResearch,
   onCancelResearch,
+  history = [],
+  downloads = [],
+  permissionPrompt = null,
+  onRespondPermission,
+  onZoomChange,
+  zoomByTab = {},
+  findMatchInfo = null,
+  browserTaskPlan = null,
+  pendingConfirmations = [],
+  onRunBrowserTask,
+  onStopBrowserTask,
+  onConfirmBrowserAction,
+  onDenyBrowserAction,
+  onSummarizeActiveTab,
+  onExplainSelection,
+  onCompareOpenTabs,
+  lastAgentReply = null,
+  lastAgentNote = null,
+  onClearAgentReply,
 }: BrowserPanelProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const [addressValue, setAddressValue] = useState(activeTab?.displayUrl ?? '');
@@ -239,6 +293,8 @@ export function BrowserPanel({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
 
   // Live Google search autocomplete state
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -266,7 +322,9 @@ export function BrowserPanel({
       Boolean(activeTab) &&
       activeTab.url !== 'about:vision' &&
       !activeTab.error &&
-      !hideNativeView;
+      !hideNativeView &&
+      !historyOpen &&
+      !downloadsOpen;
 
     if (!shouldShow) {
       void bridge.setVisible(false);
@@ -313,6 +371,9 @@ export function BrowserPanel({
     isFullscreen,
     findOpen,
     intelligenceOpen,
+    historyOpen,
+    downloadsOpen,
+    permissionPrompt?.id,
   ]);
 
   // Debounced Google autocomplete suggestions when typing in address bar
@@ -661,6 +722,84 @@ export function BrowserPanel({
 
         <button
           type="button"
+          onClick={() => {
+            setHistoryOpen((v) => !v);
+            setDownloadsOpen(false);
+          }}
+          aria-label="Browser history"
+          title="History"
+          className={`flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-slate-800/70 hover:text-slate-100 ${
+            historyOpen ? 'bg-blue-500/20 text-blue-300' : 'text-slate-400'
+          }`}
+        >
+          <Clock className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setDownloadsOpen((v) => !v);
+            setHistoryOpen(false);
+          }}
+          aria-label="Downloads"
+          title="Downloads"
+          className={`relative flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-slate-800/70 hover:text-slate-100 ${
+            downloadsOpen ? 'bg-blue-500/20 text-blue-300' : 'text-slate-400'
+          }`}
+        >
+          <Download className="h-3.5 w-3.5" />
+          {downloads.some((d) => d.state === 'progressing') && (
+            <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-blue-400" />
+          )}
+        </button>
+
+        {isFullscreen ? (
+          <div className="flex shrink-0 items-center rounded-full border border-slate-500/18 bg-[#050912] px-0.5">
+            <button
+              type="button"
+              onClick={() => onZoomChange?.(activeTab.id, (zoomByTab[activeTab.id] ?? 1) - 0.1)}
+              aria-label="Zoom out"
+              title="Zoom out"
+              className="flex h-5.5 w-5.5 items-center justify-center rounded-full text-slate-400 hover:text-white"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onZoomChange?.(activeTab.id, 1)}
+              title="Reset zoom"
+              className="px-1 font-mono-tabular text-[9.5px] text-slate-400 hover:text-white"
+            >
+              {Math.round((zoomByTab[activeTab.id] ?? 1) * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => onZoomChange?.(activeTab.id, (zoomByTab[activeTab.id] ?? 1) + 0.1)}
+              aria-label="Zoom in"
+              title="Zoom in"
+              className="flex h-5.5 w-5.5 items-center justify-center rounded-full text-slate-400 hover:text-white"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              const cur = zoomByTab[activeTab.id] ?? 1;
+              const next = cur >= 1.25 ? 0.9 : cur >= 1.1 ? 1.25 : cur >= 1 ? 1.1 : 1;
+              onZoomChange?.(activeTab.id, next);
+            }}
+            aria-label="Cycle zoom"
+            title="Cycle page zoom (90% / 100% / 110% / 125%)"
+            className="hidden sm:flex h-6 shrink-0 items-center rounded-full border border-slate-500/18 bg-[#050912] px-1.5 font-mono-tabular text-[9.5px] text-slate-400 hover:text-white"
+          >
+            {Math.round((zoomByTab[activeTab.id] ?? 1) * 100)}%
+          </button>
+        )}
+
+        <button
+          type="button"
           onClick={onOpenBrowserSettings}
           aria-label="Browser settings"
           title="Browser settings"
@@ -669,6 +808,114 @@ export function BrowserPanel({
           {(displayName || 'U').slice(0, 1).toUpperCase()}
         </button>
       </div>
+
+      {/* Site Permission Request Banner (Electron desktop mode) */}
+      {permissionPrompt && onRespondPermission && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-400/25 bg-amber-950/35 px-3 py-1.5 text-[11px] text-amber-100">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span className="truncate">
+              <strong>{permissionPrompt.origin}</strong> requests <strong>{permissionPrompt.permission}</strong> permission.
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onRespondPermission(permissionPrompt.id, true)}
+              className="rounded border border-emerald-400/35 bg-emerald-500/20 px-2 py-0.5 text-[10.5px] font-medium text-emerald-100 hover:bg-emerald-500/30"
+            >
+              Allow
+            </button>
+            <button
+              type="button"
+              onClick={() => onRespondPermission(permissionPrompt.id, false)}
+              className="rounded border border-slate-500/30 bg-slate-900/60 px-2 py-0.5 text-[10.5px] text-slate-300 hover:text-white"
+            >
+              Deny
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* History Drawer */}
+      {historyOpen && (
+        <div className="max-h-56 overflow-y-auto border-b border-slate-500/16 bg-[#070b14] px-3 py-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-300">History</span>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+              aria-label="Close history"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {history.length === 0 ? (
+            <p className="py-2 text-[11px] text-slate-500">No browsing history yet.</p>
+          ) : (
+            <div className="space-y-1">
+              {history.slice(0, 30).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    onNavigateTab(activeTab.id, item.url);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] hover:bg-slate-800/60"
+                >
+                  <span className="truncate font-medium text-slate-200">{item.title || item.url}</span>
+                  <span className="shrink-0 font-mono-tabular text-[10px] text-slate-500">
+                    {item.url.replace(/^https?:\/\//, '').split('/')[0]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Downloads Drawer */}
+      {downloadsOpen && (
+        <div className="max-h-56 overflow-y-auto border-b border-slate-500/16 bg-[#070b14] px-3 py-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-300">Downloads</span>
+            <button
+              type="button"
+              onClick={() => setDownloadsOpen(false)}
+              className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+              aria-label="Close downloads"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {!isElectronMode ? (
+            <p className="py-2 text-[11px] text-slate-400">
+              Managed downloads require the VISION desktop application (<code className="font-mono-tabular text-slate-200">npm run desktop</code>).
+            </p>
+          ) : downloads.length === 0 ? (
+            <p className="py-2 text-[11px] text-slate-500">No downloads yet.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {downloads.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-500/12 bg-[#0a1020] px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-slate-200">{d.filename}</div>
+                    <div className="font-mono-tabular text-[10px] text-slate-500">
+                      {d.state} · {Math.round(d.receivedBytes / 1024)} KB
+                      {d.totalBytes > 0 ? ` / ${Math.round(d.totalBytes / 1024)} KB` : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Collapsible Find-in-page bar */}
       {findOpen && (
@@ -698,9 +945,15 @@ export function BrowserPanel({
             aria-label="Find in page query"
             className="min-w-0 flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 outline-none"
           />
-          {!isElectronMode && findQuery.trim() && (
+          {findQuery.trim() && (
             <span className="font-mono-tabular text-[10.5px] text-slate-500">
-              {readerMatchCount > 0 ? `${activeMatchIdx + 1}/${readerMatchCount}` : '0'}
+              {isElectronMode
+                ? findMatchInfo && findMatchInfo.tabId === activeTab.id
+                  ? `${findMatchInfo.activeMatchOrdinal}/${findMatchInfo.matches}`
+                  : ''
+                : readerMatchCount > 0
+                  ? `${activeMatchIdx + 1}/${readerMatchCount}`
+                  : '0'}
             </span>
           )}
           <button
@@ -1077,27 +1330,112 @@ export function BrowserPanel({
               </div>
             )}
           </div>
+        ) : isBlockedFrame ? (
+          <div className="vision-scroll flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8">
+            <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-500/20 bg-[#080e1a] p-5 text-center">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-amber-400/25 bg-amber-500/10 text-amber-300">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-medium text-white">
+                  Full browser mode requires the VISION desktop application.
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-400">
+                  <strong className="text-slate-200">
+                    {activeTab.url.replace(/^https?:\/\//, '').split('/')[0]}
+                  </strong>{' '}
+                  protects itself from web iframe embedding (<code className="font-mono-tabular text-slate-300">X-Frame-Options</code> / <code className="font-mono-tabular text-slate-300">CSP frame-ancestors</code>). VISION respects this security policy and does not bypass it.
+                </p>
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  Run <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-blue-200">npm run desktop</code> on your computer to open this site natively inside VISION&apos;s embedded Chromium browser with full session login and AI page control.
+                </p>
+              </div>
+              {fetchedPage && fetchedPage.description && (
+                <div className="rounded-xl border border-slate-500/14 bg-[#050912] p-3 text-left">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">
+                    Extracted preview metadata
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-slate-200">{fetchedPage.title}</div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                    {fetchedPage.description}
+                  </p>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onSummarizeActiveTab?.()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/18 px-3 py-1.5 text-xs font-medium text-indigo-100 hover:bg-indigo-500/28"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Ask VISION about page
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigateTab(
+                      activeTab.id,
+                      activeTab.url.replace(/^https?:\/\//, '').split('/')[0],
+                    )
+                  }
+                  className="rounded-lg border border-slate-500/25 bg-[#0e1528] px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  Search this site
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onHome(activeTab.id)}
+                  className="rounded-lg border border-slate-500/20 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800/70"
+                >
+                  Home
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="flex h-full flex-col">
-            {isBlockedFrame && (
-              <div className="flex items-center gap-2 border-b border-amber-500/20 bg-amber-950/35 px-3 py-1.5 text-[11px] text-amber-200">
-                <Info className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 truncate">
-                  This site blocks web iframe embedding (X-Frame-Options/CSP). Run{' '}
-                  <code className="font-mono-tabular text-amber-100">npm run desktop</code> for embedded Chromium.
-                </span>
-              </div>
-            )}
+            <div className="flex items-center justify-between gap-2 border-b border-slate-500/15 bg-[#070b14] px-3 py-1 text-[10.5px] text-slate-400">
+              <span className="truncate">
+                Web preview mode · Some sites limit embedding or scripts. Run{' '}
+                <code className="font-mono-tabular text-slate-200">npm run desktop</code> for embedded Chromium.
+              </span>
+            </div>
             <iframe
               title={activeTab.title || 'Web page'}
               src={activeTab.url}
               sandbox="allow-scripts allow-forms allow-same-origin"
               referrerPolicy="no-referrer"
+              style={{
+                zoom: zoomByTab[activeTab.id] ?? 1,
+              }}
               className="min-h-0 flex-1 w-full border-0 bg-white"
             />
           </div>
         )}
       </div>
+
+      {/* Compact integrated VISION Browser Assistant Bar */}
+      <BrowserAssistantBar
+        isElectronMode={isElectronMode}
+        activeTitle={activeTab.title || 'New Tab'}
+        activeUrl={activeTab.url}
+        tabCount={tabs.length}
+        aiOnline={aiOnline}
+        taskPlan={browserTaskPlan}
+        pendingConfirmations={pendingConfirmations}
+        onRunPrompt={(p) => onRunBrowserTask?.(p)}
+        onSummarizePage={() => onSummarizeActiveTab?.()}
+        onExplainSelection={() => onExplainSelection?.()}
+        onCompareTabs={() => onCompareOpenTabs?.()}
+        onOpenFind={toggleFindBar}
+        onFocusSearch={() => addressInputRef.current?.focus()}
+        onStopTask={() => onStopBrowserTask?.()}
+        onConfirmAction={(id) => onConfirmBrowserAction?.(id)}
+        onDenyAction={(id) => onDenyBrowserAction?.(id)}
+        lastAgentReply={lastAgentReply}
+        lastAgentNote={lastAgentNote}
+        onClearReply={onClearAgentReply}
+      />
     </section>
   );
 }

@@ -583,33 +583,62 @@ export function CenterWorkspace({
             </div>
           </div>
 
-          {telemetry?.universeMetrics && (
+          {telemetry && (
             <div className="rounded-md border border-slate-500/15 bg-[#080e1c]/80 px-2 py-1.5 font-mono-tabular text-[10px] text-slate-400">
               <div className="flex items-center justify-between">
-                <span>Universe capacity</span>
+                <span>Target / Allocated</span>
                 <span className="text-slate-300">
-                  {(telemetry.universeMetrics.universeCapacity / 1_000_000_000).toFixed(0)}B slots
+                  {(telemetry.configuredTarget ?? telemetry.targetCapacity).toLocaleString()} /{' '}
+                  {(telemetry.allocatedParticles ?? telemetry.activeParticles).toLocaleString()}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span>Rendered / resident</span>
+                <span>Actually rendered</span>
                 <span className="text-blue-300">
-                  {telemetry.universeMetrics.renderedThisFrame.toLocaleString()} / {telemetry.universeMetrics.residentGpuParticles.toLocaleString()}
+                  {(telemetry.renderedParticles ?? telemetry.activeParticles).toLocaleString()} pts · {telemetry.fps} fps
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span>Backend · VRAM est</span>
+                <span>Backend · VRAM</span>
                 <span className="text-slate-300">
-                  {telemetry.universeMetrics.backend} · {(telemetry.universeMetrics.estimatedGpuMemoryBytes / (1024 * 1024)).toFixed(1)} MB
+                  {telemetry.backend} · {telemetry.isSoftwareGl ? 'Software' : 'GPU'} ·{' '}
+                  {((telemetry.estimatedGpuMemoryBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB
                 </span>
               </div>
+              {telemetry.fusionLabel && (
+                <div className="mt-1 flex items-center justify-between border-t border-white/10 pt-1">
+                  <span className="truncate text-slate-300">{telemetry.fusionLabel}</span>
+                  <span className="flex items-center gap-1">
+                    {telemetry.primaryColor && (
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/25"
+                        style={{ backgroundColor: telemetry.primaryColor }}
+                      />
+                    )}
+                    {telemetry.secondaryColor && (
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/25"
+                        style={{ backgroundColor: telemetry.secondaryColor }}
+                      />
+                    )}
+                    {telemetry.accentColor && (
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/25"
+                        style={{ backgroundColor: telemetry.accentColor }}
+                      />
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
           <div className="flex items-center justify-between border-t border-slate-500/15 pt-2 text-[10.5px]">
             <span className="text-slate-400 truncate">
               {telemetry?.morphLabel ?? PHYSICAL_SHAPES[telemetry?.activeShape ?? 'atomic_core']?.label} ·{' '}
-              <span className="capitalize">{engineState.emotion.manualEmotion ?? engineState.visionEmotion}</span>
+              <span className="capitalize">
+                {telemetry?.dominantRasa ?? engineState.emotion.manualEmotion ?? engineState.visionEmotion}
+              </span>
               {telemetry?.transitionActive ? ' · shifting' : ''}
             </span>
             {onResetOriginalForm && (

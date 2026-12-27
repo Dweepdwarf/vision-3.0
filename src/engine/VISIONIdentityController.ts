@@ -49,6 +49,31 @@ import type {
   VoiceSessionState,
 } from '../types/vision';
 
+import {
+  ColourAlchemyEngine,
+  DEFAULT_VISION_RESTING_PALETTE,
+  EmotionFusionEngine,
+  EmotionInferenceEngine,
+  EmotionalTransitionController,
+  AIPhysicalContextBridge,
+  mapLegacyWeightsToNavarasa,
+  mapLegacyEmotionToNavarasa,
+  projectNavarasaToLegacyEmotion,
+  validateExtendedPhysicalIntent,
+  extractExpressionTags,
+  stripAllSphereMarkers,
+  type ColourAlchemyResult,
+  type FourLayerEmotionState,
+  type NavarasaId,
+  type NavarasaState,
+  type NavarasaVector,
+  type SphereDiagnosticsData,
+  type SpherePhysicalSnapshot,
+  type PhysicalExecutionResult,
+  type RGBFloat,
+} from './sphere';
+import type { MorphShapeId } from './morphology/types';
+
 export interface IdentityStepInputs {
   emotions: EmotionWeight[];
   emotionAnimationEnabled: boolean;
@@ -65,6 +90,9 @@ export interface IdentityStepInputs {
   audioFrame?: Readonly<AudioMetricsFrame>;
   audioAnimation?: AudioAnimationSettings;
   nowMs?: number;
+  rasaPaletteOverrides?: Partial<Record<NavarasaId, { primary?: string; secondary?: string; accent?: string }>>;
+  colourIntensity?: number;
+  restingColorHex?: string;
 }
 
 export interface IdentityStepOutput {
@@ -76,6 +104,13 @@ export interface IdentityStepOutput {
   };
   inwardPull: number;
   pulseRate: number;
+  fourLayer: FourLayerEmotionState;
+  alchemy: ColourAlchemyResult & {
+    stopRgb: [RGBFloat, RGBFloat, RGBFloat, RGBFloat];
+    highlightRgb: RGBFloat;
+    deepRgb: RGBFloat;
+  };
+  restingIdentityActive: boolean;
 }
 
 function damp(cur: number, target: number, rate: number, dtSec: number): number {
@@ -87,14 +122,36 @@ const DEFAULT_TEMP_EXPRESSION_MS = 45_000;
 
 /**
  * Single unified VISION identity controller.
- * VISION IS the atomic physical form — not an assistant paired with an external object.
- * Coordinates PhysicalStateMemory, ShapeTransformationEngine, CognitiveStateIntegration,
- * AudioReactiveController, and PhysicalExpressionEngine with zero DOM dependencies.
+ * VISION IS the living atomic particle sphere — not an assistant paired with an external object.
+ * Coordinates Navarasa 4-layer emotion fusion, OKLCH Colour Alchemy, single-stage transition
+ * interpolation, PhysicalStateMemory, ShapeTransformationEngine, AudioReactiveController,
+ * and AIPhysicalContextBridge.
  */
 export class VISIONIdentityController {
   public readonly memory: PhysicalStateMemory;
   public readonly shapes: ShapeTransformationEngine;
   public readonly audio: AudioReactiveController;
+  public readonly emotionFusion: EmotionFusionEngine;
+  public readonly emotionInference: EmotionInferenceEngine;
+  public readonly colourAlchemy: ColourAlchemyEngine;
+  public readonly contextBridge: AIPhysicalContextBridge;
+
+  private readonly colourTransition: EmotionalTransitionController;
+  private explicitColourOverride: {
+    primaryHex: string;
+    secondaryHex?: string;
+    accentHex?: string;
+    label?: string;
+    blendWeight?: number;
+    expiresAt: number | null;
+  } | null = null;
+  private lastFourLayer: FourLayerEmotionState;
+  private lastAlchemy: ColourAlchemyResult & {
+    stopRgb: [RGBFloat, RGBFloat, RGBFloat, RGBFloat];
+    highlightRgb: RGBFloat;
+    deepRgb: RGBFloat;
+  };
+  private lastEmotionSignature = '';
 
   private currentPalette: SpherePalette;
   private curDistribution = 1.0;
@@ -123,6 +180,17 @@ export class VISIONIdentityController {
     const cur = this.memory.getCurrent();
     this.shapes = new ShapeTransformationEngine(cur.shape);
     this.audio = new AudioReactiveController();
+    this.emotionFusion = new EmotionFusionEngine();
+    this.emotionInference = new EmotionInferenceEngine();
+    this.colourAlchemy = new ColourAlchemyEngine();
+    this.contextBridge = new AIPhysicalContextBridge();
+
+    this.lastFourLayer = this.emotionFusion.step(0.016, 1.0, Date.now());
+    const initAlchemy = this.colourAlchemy.compose(this.lastFourLayer.internalState.vector, {
+      restingBlend: 1.0,
+    });
+    this.colourTransition = new EmotionalTransitionController(initAlchemy);
+    this.lastAlchemy = this.colourTransition.step(initAlchemy, 0.016, 100);
 
     const resolved = resolveColourProfilePalette(
       cur.colorProfile,
@@ -135,6 +203,17 @@ export class VISIONIdentityController {
     this.curOrbitalSpeed = cur.orbitalSpeed ?? DEFAULT_PHYSICAL_PREFERENCE.orbitalSpeed;
     this.curWaveIntensity = cur.waveIntensity ?? DEFAULT_PHYSICAL_PREFERENCE.waveIntensity;
     this.curDensity = cur.particleDensity ?? DEFAULT_PHYSICAL_PREFERENCE.particleDensity;
+
+    // Respect non-default saved user colour preference on startup
+    if (cur.colorProfile !== 'violet_blue') {
+      this.explicitColourOverride = {
+        primaryHex: resolved.primaryColor,
+        secondaryHex: resolved.secondaryColor,
+        label: resolved.profile.label,
+        blendWeight: 1.0,
+        expiresAt: null,
+      };
+    }
 
     this.lastState = {
       activeShape: cur.shape,
@@ -251,21 +330,356 @@ export class VISIONIdentityController {
   public applyAIResponseText(rawResponse: string, nowMs = Date.now()): {
     cleanText: string;
     appliedIntent: PhysicalExpressionIntent | null;
+    appliedMorphs: Array<{ shape: string; reason?: string; keepTalking?: boolean }>;
     validationError: string | null;
   } {
-    const parsed = parsePhysicalExpressionIntentFromText(rawResponse);
-    if (parsed.intent) {
-      this.proposeIntent(parsed.intent, 'ai', nowMs);
+    const ext = extractExpressionTags(rawResponse);
+    let legacyApplied: PhysicalExpressionIntent | null = null;
+    let firstError: string | null = ext.validationErrors[0] ?? null;
+
+    for (const expr of ext.expressions) {
+      if (expr.resetIdentity) {
+        this.resetToOriginalForm(Boolean(expr.persistent), nowMs);
+        continue;
+      }
+      if (expr.emotionalState) {
+        this.emotionFusion.applyTargetVector(expr.emotionalState, {
+          source: 'ai',
+          context: expr.reason ?? 'AI emotional shift',
+          holdMs: expr.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS,
+          persistent: Boolean(expr.persistent),
+          nowMs,
+        });
+      }
+      if (expr.primaryColor) {
+        this.setExplicitColorOverride(
+          expr.primaryColor,
+          expr.secondaryColor ?? expr.secondaryColors?.[0],
+          expr.accentColor ?? expr.secondaryColors?.[1],
+          expr.reason ?? 'AI colour shift',
+          expr.persistent ? null : nowMs + (expr.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS),
+        );
+      } else if (expr.colorProfile && expr.colorProfile !== 'custom') {
+        const prof = COLOUR_PROFILES[expr.colorProfile];
+        if (prof) {
+          this.setExplicitColorOverride(
+            prof.primaryColor,
+            prof.secondaryColor,
+            undefined,
+            prof.label,
+            expr.persistent ? null : nowMs + (expr.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS),
+          );
+        }
+      }
+      if (expr.atomicForm) {
+        const r = this.proposeIntent(
+          {
+            shape: expr.atomicForm,
+            orbitalSpeed: expr.orbitalSpeed,
+            waveIntensity: expr.waveIntensity,
+            waveSpeed: expr.waveSpeed,
+            brightness: expr.brightness,
+            glow: expr.glow,
+            dispersion: expr.dispersion,
+            energyIntensity: expr.energyIntensity,
+            particleDensity: expr.particleDensity,
+            transitionDuration: expr.transitionDuration,
+            reason: expr.reason,
+            persistent: expr.persistent,
+            durationMs: expr.durationMs,
+          },
+          'ai',
+          nowMs,
+        );
+        if (!r.accepted && r.error) firstError = r.error;
+      }
     }
+
+    // Backwards-compatibility fallback for legacy parser
+    const parsedLegacy = parsePhysicalExpressionIntentFromText(rawResponse);
+    if (parsedLegacy.intent) {
+      this.proposeIntent(parsedLegacy.intent, 'ai', nowMs);
+      legacyApplied = parsedLegacy.intent;
+      if (parsedLegacy.intent.colorProfile && parsedLegacy.intent.colorProfile !== 'custom') {
+        const prof = COLOUR_PROFILES[parsedLegacy.intent.colorProfile];
+        if (prof) {
+          this.setExplicitColorOverride(
+            prof.primaryColor,
+            prof.secondaryColor,
+            undefined,
+            prof.label,
+            parsedLegacy.intent.persistent
+              ? null
+              : nowMs + (parsedLegacy.intent.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS),
+          );
+        }
+      }
+    }
+    if (ext.expressions.length === 0 && parsedLegacy.validationError) {
+      firstError = parsedLegacy.validationError;
+    }
+
     return {
-      cleanText: parsed.cleanText,
-      appliedIntent: parsed.intent,
-      validationError: parsed.validationError,
+      cleanText: ext.cleanText || stripAllSphereMarkers(rawResponse),
+      appliedIntent: legacyApplied,
+      appliedMorphs: ext.morphs,
+      validationError: firstError,
     };
   }
 
   public static stripMarkers(raw: string): string {
-    return stripExpressionMarkers(raw);
+    return stripAllSphereMarkers(stripExpressionMarkers(raw));
+  }
+
+  public ingestUserText(
+    text: string,
+    audioFrame?: Readonly<AudioMetricsFrame> | null,
+    nowMs = Date.now(),
+  ): {
+    commandMatched: boolean;
+    resetIdentity: boolean;
+    isSelfAppearanceQuery: boolean;
+    inferredDominantRasa: NavarasaId;
+    appliedReason?: string;
+    expandDelta?: number;
+  } {
+    const cmd = this.emotionInference.parsePhysicalCommand(text);
+    const inferred = this.emotionInference.inferFromText(text, audioFrame);
+
+    // Always update the independent User Interpretation + Response Intention layers
+    this.emotionFusion.ingestUserEmotion({
+      vector: inferred.vector,
+      legacyEmotion: inferred.legacyEmotion,
+      confidence: inferred.confidence,
+      context: inferred.context,
+      source: inferred.source,
+      nowMs,
+    });
+
+    if (cmd.resetIdentity) {
+      this.resetToOriginalForm(true, nowMs);
+      return {
+        commandMatched: true,
+        resetIdentity: true,
+        isSelfAppearanceQuery: false,
+        inferredDominantRasa: 'shanta',
+        appliedReason: cmd.reason,
+      };
+    }
+
+    if (cmd.explicitColorHex) {
+      this.setExplicitColorOverride(
+        cmd.explicitColorHex,
+        cmd.explicitSecondaryHex,
+        undefined,
+        cmd.explicitColorName ? `Custom (${cmd.explicitColorName})` : cmd.reason,
+        nowMs + 120_000,
+      );
+      this.memory.applyExpression(
+        {
+          ...this.memory.getCurrent(),
+          colorProfile: 'custom',
+          primaryColor: normalizeHexColor(cmd.explicitColorHex),
+          secondaryColor: cmd.explicitSecondaryHex
+            ? normalizeHexColor(cmd.explicitSecondaryHex)
+            : this.memory.getCurrent().secondaryColor,
+          reason: cmd.reason ?? 'User colour shift',
+          source: 'user',
+          temporary: true,
+          expiresAt: nowMs + 120_000,
+          startedAt: nowMs,
+        },
+        false,
+      );
+    }
+
+    if (cmd.explicitRasas) {
+      this.emotionFusion.applyTargetVector(cmd.explicitRasas, {
+        source: 'user',
+        context: cmd.reason ?? 'User Navarasa shift',
+        holdMs: 90_000,
+        persistent: false,
+        nowMs,
+      });
+    }
+
+    if (cmd.energyBoost && cmd.energyBoost > 0) {
+      const cur = this.memory.getCurrent();
+      this.memory.applyExpression(
+        {
+          ...cur,
+          orbitalSpeed: Math.min(2.2, (cur.orbitalSpeed ?? 1.0) + cmd.energyBoost * 0.8),
+          waveIntensity: Math.min(1.9, (cur.waveIntensity ?? 1.05) + cmd.energyBoost * 0.6),
+          reason: cmd.reason ?? 'Boosted energy',
+          source: 'user',
+          temporary: true,
+          expiresAt: nowMs + 60_000,
+          startedAt: nowMs,
+        },
+        false,
+      );
+    }
+
+    if (cmd.expandDelta) {
+      const shape: PhysicalShapeId = cmd.expandDelta > 0 ? 'expanded' : 'condensed';
+      this.memory.applyExpression(
+        {
+          ...this.memory.getCurrent(),
+          shape,
+          reason: cmd.reason ?? (cmd.expandDelta > 0 ? 'Expanded outward' : 'Contracted inward'),
+          source: 'user',
+          temporary: true,
+          expiresAt: nowMs + 60_000,
+          startedAt: nowMs,
+        },
+        false,
+      );
+    }
+
+    return {
+      commandMatched: cmd.matched,
+      resetIdentity: false,
+      isSelfAppearanceQuery: Boolean(cmd.isSelfAppearanceQuery),
+      inferredDominantRasa: inferred.dominantRasa,
+      appliedReason: cmd.reason,
+      expandDelta: cmd.expandDelta,
+    };
+  }
+
+  public setExplicitColorOverride(
+    primaryHex: string | null,
+    secondaryHex?: string,
+    accentHex?: string,
+    label?: string,
+    expiresAt: number | null = null,
+    blendWeight = 1.0,
+  ): void {
+    if (!primaryHex) {
+      this.explicitColourOverride = null;
+      return;
+    }
+    this.explicitColourOverride = {
+      primaryHex: normalizeHexColor(primaryHex),
+      secondaryHex: isValidHexColor(secondaryHex) ? normalizeHexColor(secondaryHex) : undefined,
+      accentHex: isValidHexColor(accentHex) ? normalizeHexColor(accentHex) : undefined,
+      label,
+      blendWeight,
+      expiresAt,
+    };
+  }
+
+  public applyNavarasaOverride(
+    vector: Partial<NavarasaVector> | null,
+    label = 'Manual Navarasa override',
+  ): void {
+    // Clearing explicit colour override lets the 9 Rasas express cleanly
+    this.explicitColourOverride = null;
+    this.emotionFusion.setManualOverride(vector, label);
+    if (vector) {
+      this.memory.applyExpression(
+        {
+          ...this.memory.getCurrent(),
+          reason: label,
+          source: 'user',
+          temporary: false,
+          expiresAt: null,
+          startedAt: Date.now(),
+        },
+        false,
+      );
+    }
+  }
+
+  public applyPhysicalIntent(
+    raw: unknown,
+    morphShape: MorphShapeId,
+    morphLabel: string,
+    nowMs = Date.now(),
+  ): PhysicalExecutionResult {
+    const validated = validateExtendedPhysicalIntent(raw);
+    if (!validated.ok) {
+      return {
+        executed: false,
+        appliedFields: [],
+        shape: morphShape,
+        shapeLabel: morphLabel,
+        dominantColor: this.lastAlchemy.dominantHex,
+        secondaryColors: [this.lastAlchemy.secondaryHex, this.lastAlchemy.accentHex],
+        fusionLabel: this.lastAlchemy.fusionLabel,
+        dominantRasa: this.lastFourLayer.internalState.dominantRasa,
+        error: validated.error,
+        durationMs: 0,
+      };
+    }
+
+    const intent = validated.intent;
+    const appliedFields: string[] = [];
+    if (intent.resetIdentity) {
+      this.resetToOriginalForm(Boolean(intent.persistent), nowMs);
+      appliedFields.push('resetIdentity');
+    } else {
+      if (intent.emotionalState) {
+        this.explicitColourOverride = null;
+        this.emotionFusion.applyTargetVector(intent.emotionalState, {
+          source: 'ai',
+          context: intent.reason ?? 'AI Navarasa shift',
+          holdMs: intent.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS,
+          persistent: Boolean(intent.persistent),
+          nowMs,
+        });
+        appliedFields.push('emotionalState');
+      }
+      if (intent.primaryColor) {
+        this.setExplicitColorOverride(
+          intent.primaryColor,
+          intent.secondaryColor ?? intent.secondaryColors?.[0],
+          intent.accentColor ?? intent.secondaryColors?.[1],
+          intent.reason ?? 'Custom colour',
+          intent.persistent ? null : nowMs + (intent.durationMs ?? DEFAULT_TEMP_EXPRESSION_MS),
+        );
+        appliedFields.push('primaryColor');
+      }
+      if (intent.atomicForm || intent.energyIntensity || intent.orbitalSpeed || intent.waveIntensity) {
+        this.proposeIntent(
+          {
+            shape: intent.atomicForm,
+            orbitalSpeed: intent.orbitalSpeed,
+            waveIntensity: intent.waveIntensity,
+            waveSpeed: intent.waveSpeed,
+            energyIntensity: intent.energyIntensity,
+            particleDensity: intent.particleDensity,
+            dispersion: intent.dispersion,
+            brightness: intent.brightness,
+            glow: intent.glow,
+            transitionDuration: intent.transitionDuration,
+            reason: intent.reason,
+            persistent: intent.persistent,
+          },
+          'ai',
+          nowMs,
+        );
+        appliedFields.push('physics');
+      }
+    }
+
+    // Recompute alchemy immediately so execution result reports real updated colours
+    const vec = this.emotionFusion.getCurrentVector();
+    const preview = this.colourAlchemy.compose(vec, {
+      explicitOverride: this.explicitColourOverride,
+      restingBlend: this.emotionFusion.isRestingIdentityActive() ? 0.78 : 0.0,
+    });
+
+    return {
+      executed: true,
+      appliedFields,
+      shape: morphShape,
+      shapeLabel: morphLabel,
+      dominantColor: preview.dominantHex,
+      secondaryColors: [preview.secondaryHex, preview.accentHex],
+      fusionLabel: preview.fusionLabel,
+      dominantRasa: this.lastFourLayer.internalState.dominantRasa,
+      durationMs: (intent.transitionDuration ?? 1.2) * 1000,
+    };
   }
 
   public setUserPreference(
@@ -273,9 +687,29 @@ export class VISIONIdentityController {
     reason = 'Updated saved appearance',
   ): void {
     this.memory.updateUserPreference(partial, reason);
+    // Immediately synchronize explicit colour override with Settings → Appearance choice!
+    const pref = this.memory.getUserPreference();
+    if (pref.colorProfile === 'violet_blue') {
+      this.explicitColourOverride = null;
+    } else {
+      const resolved = resolveColourProfilePalette(
+        pref.colorProfile,
+        pref.primaryColor,
+        pref.secondaryColor,
+      );
+      this.explicitColourOverride = {
+        primaryHex: resolved.primaryColor,
+        secondaryHex: resolved.secondaryColor,
+        label: resolved.profile.label,
+        blendWeight: 1.0,
+        expiresAt: null,
+      };
+    }
   }
 
   public resetToOriginalForm(persist = true, nowMs = Date.now()): void {
+    this.explicitColourOverride = null;
+    this.emotionFusion.resetToResting(nowMs);
     this.memory.resetToOriginalForm(persist, nowMs);
   }
 
@@ -284,7 +718,69 @@ export class VISIONIdentityController {
     const nowMs = inputs.nowMs ?? Date.now();
 
     this.memory.pruneExpired(nowMs);
+    if (this.explicitColourOverride?.expiresAt && nowMs >= this.explicitColourOverride.expiresAt) {
+      this.explicitColourOverride = null;
+    }
     const activeEntry = this.memory.getCurrent();
+
+    // Sync explicit emotion slider / manual legacy emotion changes into Navarasa fusion
+    const emSig = inputs.emotions.map((e) => `${e.id}:${e.weight.toFixed(2)}`).join(',');
+    if (
+      inputs.emotionAnimationEnabled &&
+      emSig &&
+      emSig !== this.lastEmotionSignature &&
+      this.lastEmotionSignature !== ''
+    ) {
+      const mapped = mapLegacyWeightsToNavarasa(inputs.emotions);
+      // Respect manual emotion overrides unless a developer Navarasa override is pinned
+      if (!this.explicitColourOverride || inputs.emotionColorOverride) {
+        this.emotionFusion.applyTargetVector(mapped, {
+          source: 'user',
+          context: `Emotion: ${inputs.emotions[0]?.id ?? 'calmness'}`,
+          holdMs: 30_000,
+          persistent: false,
+          nowMs,
+        });
+      }
+    }
+    this.lastEmotionSignature = emSig;
+
+    // Step 4-layer Navarasa emotion engine
+    const fourLayer = this.emotionFusion.step(dt, inputs.emotionIntensity, nowMs);
+    this.lastFourLayer = fourLayer;
+
+    // Compose OKLCH Colour Alchemy (1, 2, 3, 4+ active Rasas + optional resting identity / explicit override)
+    const restingBase = inputs.restingColorHex
+      ? {
+          ...DEFAULT_VISION_RESTING_PALETTE,
+          primary: inputs.restingColorHex,
+        }
+      : DEFAULT_VISION_RESTING_PALETTE;
+
+    const restBlend =
+      this.emotionFusion.isRestingIdentityActive() && !this.explicitColourOverride ? 0.78 : 0.0;
+
+    const targetAlchemy = this.colourAlchemy.compose(fourLayer.internalState.vector, {
+      rasaPaletteOverrides: inputs.rasaPaletteOverrides,
+      explicitOverride: this.explicitColourOverride
+        ? {
+            primaryHex: this.explicitColourOverride.primaryHex,
+            secondaryHex: this.explicitColourOverride.secondaryHex,
+            accentHex: this.explicitColourOverride.accentHex,
+            label: this.explicitColourOverride.label,
+            blendWeight: this.explicitColourOverride.blendWeight ?? 1.0,
+          }
+        : null,
+      restingBase,
+      restingBlend: restBlend,
+      colourIntensity: inputs.colourIntensity ?? 1.08,
+      brightness: inputs.appearanceBrightness,
+      transitionSpeed: 2.6,
+    });
+
+    // Single-stage OKLCH transition (NO double-damping!)
+    const liveAlchemy = this.colourTransition.step(targetAlchemy, dt);
+    this.lastAlchemy = liveAlchemy;
 
     const target = computeTargetPhysicalExpression({
       activeEntry,
@@ -306,38 +802,40 @@ export class VISIONIdentityController {
     const audioResp = this.audio.step(inputs.audioFrame, inputs.audioAnimation, dt);
     const shapeStep = this.shapes.step(target.shapeWeights, dt, target.transitionDuration);
 
-    const rate = Math.max(1.0, Math.min(7.5, 4.2 / Math.max(0.35, target.transitionDuration)));
+    const rate = Math.max(1.2, Math.min(7.5, 4.2 / Math.max(0.35, target.transitionDuration)));
     this.curDistribution = damp(this.curDistribution, target.particleDistribution, rate, dt);
     this.curDensity = damp(this.curDensity, target.particleDensity, rate, dt);
     this.curOrbitalCfg = damp(this.curOrbitalCfg, target.orbitalConfig, rate, dt);
     this.curOrbitalSpeed = damp(
       this.curOrbitalSpeed,
-      target.orbitalSpeed * (1 + audioResp.orbitalDrive * 0.48),
+      fourLayer.physicalExpression.orbitalSpeed * (1 + audioResp.orbitalDrive * 0.48),
       rate + 1.2,
       dt,
     );
     this.curWaveStructure = damp(this.curWaveStructure, target.waveStructure, rate, dt);
     this.curWaveIntensity = damp(
       this.curWaveIntensity,
-      target.waveIntensity * (1 + audioResp.waveEnergy * 0.65),
+      fourLayer.physicalExpression.waveIntensity *
+        inputs.appearanceWaveIntensity *
+        (1 + audioResp.waveEnergy * 0.65),
       rate + 1.4,
       dt,
     );
     this.curWaveSpeed = damp(
       this.curWaveSpeed,
-      target.waveSpeed * (1 + audioResp.orbitalDrive * 0.3),
+      fourLayer.physicalExpression.waveSpeed * (1 + audioResp.orbitalDrive * 0.3),
       rate,
       dt,
     );
     this.curBrightness = damp(
       this.curBrightness,
-      Math.min(1.85, target.brightness + audioResp.brightnessBoost),
+      Math.min(1.85, liveAlchemy.brightness + audioResp.brightnessBoost),
       rate + 1.5,
       dt,
     );
     this.curGlow = damp(
       this.curGlow,
-      Math.min(1.9, target.glowIntensity + audioResp.glowBoost),
+      Math.min(1.9, fourLayer.physicalExpression.glow * inputs.appearanceGlow + audioResp.glowBoost),
       rate + 1.2,
       dt,
     );
@@ -351,17 +849,25 @@ export class VISIONIdentityController {
     this.curReconstruction = damp(this.curReconstruction, target.reconstruction, rate, dt);
     this.curMovement = damp(
       this.curMovement,
-      target.movementIntensity * (1 + audioResp.overallIntensity * 0.32),
+      fourLayer.physicalExpression.energyLevel * (1 + audioResp.overallIntensity * 0.32),
       rate,
       dt,
     );
-    this.curStability = damp(this.curStability, target.physicalStability, rate, dt);
+    this.curStability = damp(this.curStability, fourLayer.physicalExpression.stability, rate, dt);
     this.curInwardPull = damp(this.curInwardPull, target.inwardPull, 4.5, dt);
 
-    const colorAlpha = 1 - Math.exp(-Math.max(1.2, rate) * dt);
-    this.currentPalette = blendPalettes(this.currentPalette, target.palette, colorAlpha);
+    // Mirror live OKLCH alchemy into legacy SpherePalette fields for UI consistency
+    this.currentPalette = {
+      mainParticles: liveAlchemy.dominantHex,
+      particleCores: liveAlchemy.coreHex,
+      particleGlow: liveAlchemy.deepHex,
+      orbitalTrails: liveAlchemy.orbitalHex,
+      energyWaves: liveAlchemy.waveHex,
+      disintegration: liveAlchemy.disintegrationHex,
+      reconstruction: liveAlchemy.accentHex,
+    };
 
-    const transitioning = shapeStep.distance > 0.04;
+    const transitioning = shapeStep.distance > 0.04 || this.colourTransition.isTransitioning();
     const transitionProgress = Math.max(0, Math.min(1, 1 - shapeStep.distance / 2));
 
     this.lastOpState = inputs.operationalState;
@@ -372,12 +878,18 @@ export class VISIONIdentityController {
       inputs.explicitCognitiveActivity,
     );
 
+    const primaryLegacyEmotion = projectNavarasaToLegacyEmotion(fourLayer.internalState.vector);
     const state: PhysicalExpressionState = {
       activeShape: shapeStep.activeShape,
       shapeWeights: shapeStep.weights,
-      colorProfile: target.colorProfile,
-      primaryColor: this.currentPalette.mainParticles,
-      secondaryColor: this.currentPalette.energyWaves,
+      colorProfile:
+        activeEntry.colorProfile !== 'custom' && activeEntry.colorProfile !== 'violet_blue'
+          ? activeEntry.colorProfile
+          : this.explicitColourOverride
+            ? 'custom'
+            : target.colorProfile,
+      primaryColor: liveAlchemy.dominantHex,
+      secondaryColor: liveAlchemy.secondaryHex,
       palette: { ...this.currentPalette },
       particleDistribution: this.curDistribution,
       particleDensity: this.curDensity,
@@ -393,7 +905,7 @@ export class VISIONIdentityController {
       reconstruction: this.curReconstruction,
       movementIntensity: this.curMovement,
       physicalStability: this.curStability,
-      primaryEmotion: target.primaryEmotion,
+      primaryEmotion: primaryLegacyEmotion,
       secondaryEmotion: target.secondaryEmotion,
       emotionWeights: target.emotionWeights,
       cognitiveActivity: this.lastCognitive,
@@ -413,7 +925,60 @@ export class VISIONIdentityController {
       encodedShapeWeights: this.shapes.getEncodedUniforms(),
       inwardPull: this.curInwardPull,
       pulseRate: target.pulseRate,
+      fourLayer,
+      alchemy: liveAlchemy,
+      restingIdentityActive: this.emotionFusion.isRestingIdentityActive() && !this.explicitColourOverride,
     };
+  }
+
+  public getFourLayerState(): FourLayerEmotionState {
+    return this.lastFourLayer;
+  }
+
+  public getNavarasaState(): NavarasaState {
+    return this.lastFourLayer.internalState;
+  }
+
+  public getColourAlchemy(): ColourAlchemyResult {
+    return this.lastAlchemy;
+  }
+
+  public getPhysicalSnapshot(params: {
+    morphShape: MorphShapeId;
+    morphLabel: string;
+    morphAmount: number;
+    listening?: boolean;
+    speaking?: boolean;
+    diagnostics?: Partial<SphereDiagnosticsData>;
+  }): SpherePhysicalSnapshot {
+    const cur = this.memory.getCurrent();
+    return this.contextBridge.buildSnapshot({
+      fourLayer: this.lastFourLayer,
+      alchemy: this.lastAlchemy,
+      morphShape: params.morphShape,
+      morphLabel: params.morphLabel,
+      morphAmount: params.morphAmount,
+      atomicForm: this.lastState.activeShape,
+      colorProfile: this.lastState.colorProfile,
+      restingIdentityActive:
+        this.emotionFusion.isRestingIdentityActive() && !this.explicitColourOverride,
+      lastChangeReason: cur.reason,
+      lastChangeSource: cur.source,
+      listening: Boolean(params.listening),
+      speaking: Boolean(params.speaking),
+      diagnostics: params.diagnostics,
+    });
+  }
+
+  public buildNavarasaIdentityPrompt(params: {
+    morphShape: MorphShapeId;
+    morphLabel: string;
+    morphAmount: number;
+    listening?: boolean;
+    speaking?: boolean;
+    diagnostics?: Partial<SphereDiagnosticsData>;
+  }): string {
+    return this.contextBridge.buildIdentitySystemPrompt(this.getPhysicalSnapshot(params));
   }
 
   public getCurrentState(): PhysicalExpressionState {
@@ -429,10 +994,10 @@ export class VISIONIdentityController {
     return {
       currentShape: this.lastState.activeShape,
       currentShapeLabel: shapeSpec.label,
-      primaryColor: this.lastState.primaryColor,
-      secondaryColor: this.lastState.secondaryColor,
+      primaryColor: this.lastAlchemy.dominantHex,
+      secondaryColor: this.lastAlchemy.secondaryHex,
       colorProfile: this.lastState.colorProfile,
-      colorProfileLabel: colProfile.label,
+      colorProfileLabel: this.lastAlchemy.fusionLabel || colProfile.label,
       primaryEmotion: this.lastState.primaryEmotion,
       secondaryEmotion: this.lastState.secondaryEmotion,
       cognitiveActivity: this.lastCognitive,
@@ -451,42 +1016,15 @@ export class VISIONIdentityController {
     };
   }
 
-  /**
-   * Generates concise, first-person physical self-awareness context for the AI prompt.
-   * Ensures VISION never refers to "the sphere" or "the orb" as an external object,
-   * never claims biological consciousness, and knows how to emit safe structured expressions.
-   */
   public buildIdentitySystemPrompt(
-    ctx: VisionIdentityContext = this.getSelfAwarenessContext(),
+    _ctx?: VisionIdentityContext,
     morphContext?: { shapeId: string; label: string },
   ): string {
-    const cogLabel = COGNITIVE_ACTIVITY_MODIFIERS[ctx.cognitiveActivity]?.label ?? ctx.cognitiveActivity;
-    const emotionDesc = ctx.secondaryEmotion
-      ? `${ctx.primaryEmotion} blended with ${ctx.secondaryEmotion}`
-      : ctx.primaryEmotion;
-    const activeMorphLine =
-      morphContext && morphContext.shapeId !== 'atomic_sphere'
-        ? `- Active morphed body: ${morphContext.label} (${morphContext.shapeId}). You ARE currently shaped as this form made of your own atomic particles. Keep talking naturally in character, react to emotions (e.g. if the user says you look cute, enjoy it playfully!), and DO NOT reset back to the atomic sphere unless the user asks you to return to your original form.`
-        : '- Active morphed body: Original Atomic Sphere (atomic_sphere).';
-
-    return [
-      'Physical identity & self-awareness:',
-      '- You ARE the living atomic form visible in the workspace — not a separate assistant controlling an external sphere or orb.',
-      '- Never refer to "the sphere", "the orb", or "the animation" as an external object (avoid phrases like "I will change the sphere\'s colour" or "I will animate the orb"). Speak naturally in first person about your own form, energy, glow, or colour (e.g. "I shifted into a crimson tone because...", "I\'m pulling inward to focus.").',
-      '- Your form is a software-rendered visual representation of your internal operational and conversational state — never claim biological feelings or consciousness.',
-      activeMorphLine,
-      `- Current state: form=${ctx.currentShape} (${ctx.currentShapeLabel}), colour=${ctx.colorProfile} (${ctx.colorProfileLabel}, primary ${ctx.primaryColor}, secondary ${ctx.secondaryColor}), emotion=${emotionDesc}, activity=${cogLabel}, voice=${ctx.voiceSessionState}, energy=${ctx.energyLevel}, brightness=${ctx.brightness}, dispersion=${ctx.dispersion}, transitioning=${ctx.transitioning ? 'yes' : 'no'}${ctx.temporary ? ' (temporary expression)' : ''}.`,
-      `- Reason for current appearance: "${ctx.lastChangeReason}" (source: ${ctx.lastChangeSource}).`,
-      `- Supported atomic states: ${ctx.supportedShapes.join(', ')}.`,
-      '- Supported full-body particle morphs: atomic_sphere, panda, tiger, wolf, eagle, butterfly, elephant, cat, dog, dragon, car, aircraft, clock, flower, building, spacecraft, tree, mountain, planet, galaxy, flame, torus, spiral, fractal, helix, cube, face, silhouette.',
-      `- Supported colour profiles: ${ctx.supportedColorProfiles.join(', ')}, or custom hex (#RRGGBB).`,
-      '- When the user asks you to turn into an animal, object, character, or natural form (or return to your original atomic form), you may append ONE compact tag at the VERY END of your reply:',
-      '  [[VISION_MORPH:{"shape":"panda","reason":"transformed into a panda"}]]',
-      '- When a colour/energy shift fits, append ONE compact tag at the VERY END:',
-      '  [[VISION_EXPRESSION:{"shape":"exploratory","colorProfile":"violet_plasma","energyIntensity":1.2,"reason":"exploring ideas"}]]',
-      '- Allowed optional fields inside VISION_EXPRESSION: shape, colorProfile, primaryColor, secondaryColor, energyIntensity (0.25-2), particleDensity (0.4-1.4), orbitalSpeed (0.15-2.4), waveIntensity (0.1-2), dispersion (0-1), brightness (0.35-1.85), glow (0.25-1.9), transitionDuration (0.25-8), reason, persistent.',
-      '- Never write raw shader code or explain JSON tags in your visible answer.',
-    ].join('\n');
+    return this.buildNavarasaIdentityPrompt({
+      morphShape: (morphContext?.shapeId as MorphShapeId) ?? 'atomic_sphere',
+      morphLabel: morphContext?.label ?? 'Atomic Sphere',
+      morphAmount: morphContext && morphContext.shapeId !== 'atomic_sphere' ? 1 : 0,
+    });
   }
 
   public getSnapshot(): PhysicalMemorySnapshot {
@@ -497,3 +1035,6 @@ export class VISIONIdentityController {
     this.memory.restoreSnapshot(snapshot);
   }
 }
+
+export { mapLegacyEmotionToNavarasa };
+

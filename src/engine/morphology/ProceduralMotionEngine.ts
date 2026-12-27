@@ -123,10 +123,24 @@ export class ProceduralMotionEngine {
     let petalOpen = 0.5 + 0.5 * Math.sin(t * 0.72);
     let bodyBob = Math.sin(t * 1.3) * 0.025 * calmDamp;
     let bodyBounce = joyLift * Math.abs(Math.sin(t * 4.2)) * 0.048 + speechBeat * 0.032;
+    let gestureArm = 0;
     let flameFlicker = 0.5 + 0.5 * Math.sin(t * 8.4) * Math.cos(t * 13.2 + 0.5);
     let energyPulse = 0.5 + 0.5 * Math.sin(t * 2.2) + (sp?.glowPulse ?? 0) * 0.4;
 
     switch (params.profile) {
+      case 'humanoid': {
+        breathPhase = Math.sin(t * 1.15 * calmDamp) * (1.0 + speechBeat * 0.25);
+        headYaw = Math.sin(t * 0.48) * 0.1 * calmDamp + (emotion === 'curiosity' ? 0.11 : 0);
+        headPitch = Math.sin(t * 0.72) * 0.04 + speechNod * 0.13;
+        headRoll = Math.sin(t * 0.36 + 0.5) * 0.04 + listenTilt * 0.85;
+        bodyBob = Math.sin(t * 1.15 * calmDamp) * 0.016;
+        bodyBounce = speechBeat * 0.016;
+        gestureArm = speaking
+          ? Math.sin(t * 2.6) * (0.14 + speechBeat * 0.22 + (emotion === 'excitement' ? 0.12 : 0))
+          : Math.sin(t * 0.85) * 0.035;
+        earTwitch = 0; // humans do not twitch ears
+        break;
+      }
       case 'panda': {
         breathPhase = Math.sin(t * 1.55 * calmDamp) * (1.0 + speechBeat * 0.35);
         headYaw = Math.sin(t * 0.62) * 0.16 * calmDamp + (emotion === 'curiosity' ? 0.12 : 0);
@@ -143,16 +157,36 @@ export class ProceduralMotionEngine {
         }
         break;
       }
+      case 'quadruped': {
+        breathPhase = Math.sin(t * 1.4 * calmDamp) * (1.0 + speechBeat * 0.28);
+        headYaw = Math.sin(t * 0.56) * 0.14 * calmDamp;
+        headPitch = Math.sin(t * 0.82) * 0.05 + speechNod * 0.15;
+        bodyBob = Math.sin(t * 1.4 * calmDamp) * 0.022;
+        bodyBounce = speechBeat * 0.028 + joyLift * Math.abs(Math.sin(t * 3.8)) * 0.035;
+        break;
+      }
+      case 'aquatic': {
+        bodyBob = Math.sin(t * 1.2) * 0.055;
+        headYaw = Math.sin(t * 1.8) * 0.09;
+        headPitch = Math.sin(t * 1.2) * 0.05 + speechNod * 0.08;
+        mouthOpen = 0;
+        earTwitch = 0;
+        break;
+      }
       case 'butterfly': {
         const freq = 3.8 + wingBoost * 2.8 + joyLift * 0.9;
         wingFlap = Math.sin(t * freq) * (0.85 + Math.min(0.45, wingBoost * 0.28));
         bodyBob = Math.sin(t * freq - 0.6) * 0.075;
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'bird': {
         const freq = 3.0 + wingBoost * 2.4 + joyLift * 0.7;
         wingFlap = Math.sin(t * freq) * (0.78 + Math.min(0.4, wingBoost * 0.25));
         bodyBob = Math.sin(t * freq - 0.5) * 0.09;
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'dragon': {
@@ -161,20 +195,27 @@ export class ProceduralMotionEngine {
         bodyBob = Math.sin(t * 1.4) * 0.08;
         headYaw = Math.sin(t * 0.75) * 0.22;
         headPitch = Math.cos(t * 0.9) * 0.08 + speechNod * 0.16;
+        gestureArm = speaking ? Math.sin(t * 2.2) * 0.1 : 0;
         break;
       }
       case 'flower': {
         petalOpen = clamp(0.45 + 0.42 * Math.sin(t * 0.85) + (sp?.glowPulse ?? 0) * 0.22, 0.05, 1.0);
         bodyBob = Math.sin(t * 0.85) * 0.02;
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'galaxy': {
         bodyBob = Math.sin(t * 0.6) * 0.02;
         energyPulse = 0.55 + 0.35 * Math.sin(t * 1.8) + (sp?.glowPulse ?? 0) * 0.45;
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'planet': {
         bodyBob = Math.sin(t * 0.75) * 0.03;
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'flame': {
@@ -184,17 +225,23 @@ export class ProceduralMotionEngine {
           0.18 * Math.cos(t * 16.4 + 1.1) +
           speechBeat * 0.35;
         energyPulse = clamp(flameFlicker, 0.1, 1.6);
+        mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
       case 'face': {
         headYaw = Math.sin(t * 0.52) * 0.14;
         headPitch = Math.sin(t * 0.78) * 0.05 + speechNod * 0.15;
         headRoll = Math.sin(t * 0.35) * 0.04 + listenTilt;
+        earTwitch = 0;
         break;
       }
+      case 'vehicle':
+      case 'abstract':
       case 'atomic':
       default: {
         mouthOpen = 0;
+        earTwitch = 0;
         break;
       }
     }
@@ -212,6 +259,7 @@ export class ProceduralMotionEngine {
       bodyBob,
       bodyBounce: clamp(bodyBounce, 0, 0.15),
       earTwitch,
+      gestureArm: clamp(gestureArm, -0.6, 0.6),
       spiralSpin: this.spiralSpin,
       planetSpin: this.planetSpin,
       flameFlicker: clamp(flameFlicker, 0, 1.8),

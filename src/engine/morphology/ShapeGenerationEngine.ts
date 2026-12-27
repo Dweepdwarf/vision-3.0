@@ -1,5 +1,17 @@
 import { MORPH_SHAPE_CATALOG } from './ShapeUnderstandingEngine';
 import {
+  buildAngel,
+  buildAquatic,
+  buildExtraCatalogShape,
+  buildFullBodyHuman,
+  buildHorse,
+  buildLion,
+  buildOwl,
+  buildPhoenix,
+  buildRobot,
+  synthesizeUniversalShape,
+} from './UniversalShapeBuilders';
+import {
   PART_ID,
   type GeometryPrimitive,
   type MorphShapeId,
@@ -570,62 +582,14 @@ function buildGenericCatalogShape(shapeId: MorphShapeId, customDescription?: str
         ],
       };
     case 'custom':
-    default: {
-      // Honest keyword-driven geometric sculpture synthesizer for original user descriptions
-      const desc = (customDescription || 'abstract form').toLowerCase();
-      const prims: GeometryPrimitive[] = [
-        { kind: 'sphere', partId: PART_ID.body, weight: 24, center: [0, 0, 0], scale: [0.68, 0.68, 0.68], color: VISION_BLUE, colorBlend: 0.28, sizeScale: 1.0 },
-      ];
-      if (/wing|fly|bird|angel/.test(desc)) {
-        prims.push(
-          { kind: 'wing', partId: PART_ID.wing_left, weight: 20, center: [-0.2, 0.1, 0], scale: [1.45, 0.72, 0.1], color: CYAN, colorBlend: 0.65, sizeScale: 0.95, paramA: -1, paramB: 1 },
-          { kind: 'wing', partId: PART_ID.wing_right, weight: 20, center: [0.2, 0.1, 0], scale: [1.45, 0.72, 0.1], color: CYAN, colorBlend: 0.65, sizeScale: 0.95, paramA: 1, paramB: 1 },
-        );
-      }
-      if (/ring|crown|halo|orbit/.test(desc)) {
-        prims.push(
-          { kind: 'ring', partId: PART_ID.ring, weight: 18, center: [0, 0.15, 0], scale: [1.52, 0.05, 1.52], rotation: [0.42, 0, 0.2], color: GOLD, colorBlend: 0.72, sizeScale: 0.95, paramA: 1.25, paramB: 1.52 },
-        );
-      }
-      if (/star|crystal|spike|pyramid|gem/.test(desc)) {
-        prims.push(
-          { kind: 'cone', partId: PART_ID.head, weight: 14, center: [0, 0.92, 0], scale: [0.45, 0.75, 0.45], color: CYAN, colorBlend: 0.72, sizeScale: 1.0 },
-          { kind: 'cone', partId: PART_ID.tail, weight: 14, center: [0, -0.92, 0], scale: [0.45, 0.75, 0.45], rotation: [Math.PI, 0, 0], color: VISION_VIOLET, colorBlend: 0.72, sizeScale: 1.0 },
-        );
-      }
-      if (/heart|love/.test(desc)) {
-        prims.length = 0;
-        prims.push(
-          { kind: 'sphere', partId: PART_ID.body, weight: 18, center: [-0.42, 0.28, 0], scale: [0.54, 0.54, 0.44], color: PINK, colorBlend: 0.92, sizeScale: 1.0 },
-          { kind: 'sphere', partId: PART_ID.body, weight: 18, center: [0.42, 0.28, 0], scale: [0.54, 0.54, 0.44], color: PINK, colorBlend: 0.92, sizeScale: 1.0 },
-          { kind: 'cone', partId: PART_ID.body, weight: 22, center: [0, -0.46, 0], scale: [0.88, 1.05, 0.52], rotation: [Math.PI, 0, 0], color: CRIMSON, colorBlend: 0.88, sizeScale: 1.0 },
-        );
-      }
-      if (prims.length === 1) {
-        prims.push(
-          { kind: 'torus', partId: PART_ID.ring, weight: 18, center: [0, 0, 0], scale: [1.3, 0.26, 1.3], rotation: [0.5, 0.3, 0], color: CYAN, colorBlend: 0.52, sizeScale: 0.95, paramA: 1.15, paramB: 0.2 },
-        );
-      }
-      return {
-        shapeId: 'custom',
-        label: customDescription
-          ? customDescription.slice(0, 32).replace(/^\w/, (c) => c.toUpperCase())
-          : 'Custom Form',
-        category: 'custom',
-        motionProfile: 'abstract',
-        primitives: prims,
-        boundsRadius: 2.0,
-        headCenter: [0, 0.2, 0],
-        source: 'fallback',
-        note: 'Generated procedurally from descriptive geometry primitives (external mesh generation API not configured).',
-      };
-    }
+    default:
+      return synthesizeUniversalShape(customDescription || shapeId);
   }
 }
 
 export class ShapeGenerationEngine {
   /**
-   * Acquires or generates validated multi-part 3D geometry for any supported shape.
+   * Acquires or generates validated multi-part 3D geometry for ANY requested shape.
    * Async-safe and supports AbortSignal cancellation cleanly.
    */
   public async generate(
@@ -650,8 +614,32 @@ export class ShapeGenerationEngine {
             { kind: 'sphere', partId: PART_ID.body, weight: 1, center: [0, 0, 0], scale: [1.13, 1.13, 1.13], color: VISION_BLUE, colorBlend: 0, sizeScale: 1.0 },
           ],
         };
+      case 'man':
+        return buildFullBodyHuman('man', options?.customDescription);
+      case 'woman':
+        return buildFullBodyHuman('woman', options?.customDescription);
+      case 'human':
+        return buildFullBodyHuman('human', options?.customDescription);
+      case 'silhouette':
+        return buildFullBodyHuman('silhouette', options?.customDescription);
+      case 'robot':
+        return buildRobot(options?.customDescription);
+      case 'angel':
+        return buildAngel(options?.customDescription);
       case 'panda':
         return buildPanda();
+      case 'lion':
+        return buildLion();
+      case 'horse':
+        return buildHorse(options?.customDescription);
+      case 'whale':
+      case 'shark':
+      case 'dolphin':
+        return buildAquatic(shapeId);
+      case 'owl':
+        return buildOwl();
+      case 'phoenix':
+        return buildPhoenix();
       case 'butterfly':
         return buildButterfly();
       case 'dragon':
@@ -672,14 +660,17 @@ export class ShapeGenerationEngine {
         return buildQuadruped(shapeId);
       case 'face':
         return buildFace();
-      case 'silhouette':
-        return buildSilhouette();
       case 'car':
       case 'aircraft':
       case 'spacecraft':
         return buildVehicle(shapeId);
-      default:
+      case 'custom':
+        return synthesizeUniversalShape(options?.customDescription);
+      default: {
+        const extra = buildExtraCatalogShape(shapeId);
+        if (extra) return extra;
         return buildGenericCatalogShape(shapeId, options?.customDescription);
+      }
     }
   }
 }

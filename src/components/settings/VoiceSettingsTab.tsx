@@ -22,12 +22,16 @@ import { ELEVENLABS_MODELS } from '../../utils/defaults';
 import { listAudioInputDevices, VisionAudioEngine } from '../../engine/AudioEngine';
 import { VoiceCatalogueTab } from './VoiceCatalogueTab';
 
+import type { VoiceLatencySnapshot, VoicePrivacyStatus } from '../../engine/voice';
+
 interface VoiceSettingsTabProps {
   settings: VisionSettings;
   onUpdateSettings: (updater: (prev: VisionSettings) => VisionSettings) => void;
   onTestVoice: (text: string) => Promise<{ ok: boolean; error?: string }>;
   onStopSpeaking: () => void;
   voiceSessionState: VoiceSessionState;
+  voicePrivacyStatus?: VoicePrivacyStatus;
+  voiceLatency?: VoiceLatencySnapshot;
   audioEngine: VisionAudioEngine | null;
 }
 
@@ -39,6 +43,8 @@ export function VoiceSettingsTab({
   onTestVoice,
   onStopSpeaking,
   voiceSessionState,
+  voicePrivacyStatus,
+  voiceLatency,
   audioEngine,
 }: VoiceSettingsTabProps) {
   const [subTab, setSubTab] = useState<VoiceSubTab>('catalogue');
@@ -302,21 +308,106 @@ export function VoiceSettingsTab({
               </label>
 
               <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Interaction mode</span>
+                <span className="text-slate-300">Operating mode</span>
                 <select
-                  value={v.mode}
+                  value={v.operatingMode ?? (v.wakeWordEnabled ? 'always_on_wake' : v.mode)}
+                  onChange={(e) => {
+                    const next = e.target.value as 'always_on_wake' | 'continuous' | 'push_to_talk';
+                    onUpdateSettings((p) => ({
+                      ...p,
+                      voice: {
+                        ...p.voice,
+                        operatingMode: next,
+                        mode: next === 'push_to_talk' ? 'push_to_talk' : 'continuous',
+                        wakeWordEnabled: next === 'always_on_wake',
+                      },
+                    }));
+                  }}
+                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
+                >
+                  <option value="always_on_wake">Always-on wake word (local standby)</option>
+                  <option value="continuous">Continuous conversation</option>
+                  <option value="push_to_talk">Push-to-talk</option>
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-xs">
+                <span className="text-slate-300">Instant local acknowledgement phrase</span>
+                <input
+                  type="text"
+                  value={v.ackPhrase ?? 'Yes?'}
                   onChange={(e) =>
                     onUpdateSettings((p) => ({
                       ...p,
-                      voice: { ...p.voice, mode: e.target.value as VisionSettings['voice']['mode'] },
+                      voice: { ...p.voice, ackPhrase: e.target.value || 'Yes?' },
                     }))
                   }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="push_to_talk">Push-to-talk</option>
-                  <option value="continuous">Continuous conversation</option>
-                </select>
+                  placeholder="Yes?"
+                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none focus:border-blue-400/50"
+                />
               </label>
+            </div>
+
+            {toggleRow(
+              'Instant local acknowledgement (zero cloud call)',
+              'Immediately respond locally with your acknowledgement phrase upon wake-word detection.',
+              v.localAckEnabled ?? true,
+              (checked) =>
+                onUpdateSettings((p) => ({
+                  ...p,
+                  voice: { ...p.voice, localAckEnabled: checked },
+                })),
+            )}
+
+            {sliderRow(
+              'Inactivity timeout before returning to standby',
+              v.inactivityTimeoutSec ?? 30,
+              10,
+              180,
+              5,
+              (val) =>
+                onUpdateSettings((p) => ({
+                  ...p,
+                  voice: { ...p.voice, inactivityTimeoutSec: Math.round(val) },
+                })),
+              ' s',
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-500/14 bg-[#050811] p-3 text-[11px]">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 font-medium text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Privacy &amp; Standby Status
+                </div>
+                <p className="text-slate-400 leading-snug">
+                  {voicePrivacyStatus?.detail ??
+                    'Local wake-word matching only. Zero audio uploaded to cloud AI during standby.'}
+                </p>
+                <div className="text-[10.5px] text-slate-500 font-mono-tabular">
+                  Cloud standby bytes: {voicePrivacyStatus?.cloudAudioBytesDuringStandby ?? 0} B · Raw recordings: None
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="font-medium text-sky-300">Measured Latency (Hardware)</div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-tabular text-[10.5px] text-slate-400">
+                  <span>Wake → Ack:</span>
+                  <span className="text-right text-slate-200">
+                    {voiceLatency?.wakeAckLatencyMs != null ? `${voiceLatency.wakeAckLatencyMs} ms` : '—'}
+                  </span>
+                  <span>Prompt → Token:</span>
+                  <span className="text-right text-slate-200">
+                    {voiceLatency?.firstTokenLatencyMs != null ? `${voiceLatency.firstTokenLatencyMs} ms` : '—'}
+                  </span>
+                  <span>Prompt → Audio:</span>
+                  <span className="text-right text-slate-200">
+                    {voiceLatency?.firstAudioLatencyMs != null ? `${voiceLatency.firstAudioLatencyMs} ms` : '—'}
+                  </span>
+                  <span>Barge-in Stop:</span>
+                  <span className="text-right text-slate-200">
+                    {voiceLatency?.interruptionLatencyMs != null ? `${voiceLatency.interruptionLatencyMs} ms` : '—'}
+                  </span>
+                </div>
+              </div>
             </div>
 
             {sliderRow(

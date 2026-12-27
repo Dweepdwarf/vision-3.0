@@ -742,3 +742,245 @@ export async function runChatCompletion(options: {
     options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
+
+export interface AgentToolMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content:
+    | string
+    | null
+    | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+}
+
+export interface AgentToolCallResult {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+/**
+ * Runs one reasoning/tool-calling step on the user's EXACT configured primary
+ * provider (OpenRouter or NVIDIA NIM) and model — never switching models silently.
+ * If the selected model rejects native `tools`, transparently retries once using
+ * a documented structured JSON tool-envelope prompt strategy and reports it.
+ */
+export async function runChatCompletionWithTools(options: {
+  provider: AIProviderId;
+  model: string;
+  nvidiaBaseUrl?: string;
+  messages: AgentToolMessage[];
+  tools: Array<Record<string, unknown>>;
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  content: string;
+  toolCalls: AgentToolCallResult[];
+  toolStrategy: 'native' | 'json_envelope';
+  provider: AIProviderId;
+  model: string;
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+  latencyMs: number;
+  note?: string;
+}> {
+  const start = Date.now();
+  const adapter = getAdapter(options.provider);
+  const cfg = adapter.resolveConfig(options.nvidiaBaseUrl);
+  if (!cfg.apiKey) {
+    const err = new Error(`${adapter.label} API key is not configured. Add it in Settings → Secrets.`);
+    (err as Error & { statusCode?: number }).statusCode = 503;
+    throw err;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('timeout')), 60_000);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+
+  const parseJsonEnvelope = (text: string): { content: string; toolCalls: AgentToolCallResult[] } => {
+    const match = text.match(/\[\[VISION_TOOL_CALL:(\{[\s\S]*?\})\]\]/);
+    if (!match) return { content: text, toolCalls: [] };
+    try {
+      const parsed = JSON.parse(match[1]) as { name?: string; arguments?: Record<string, unknown> };
+      if (parsed.name && typeof parsed.name === 'string') {
+        const cleaned = text.replace(match[0], '').trim();
+        return {
+          content: cleaned,
+          toolCalls: [
+            {
+              id: `env-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: parsed.name,
+              arguments: parsed.arguments && typeof parsed.arguments === 'object' ? parsed.arguments : {},
+            },
+          ],
+        };
+      }
+    } catch {
+      // ignore malformed envelope
+    }
+    return { content: text, toolCalls: [] };
+  };
+
+  try {
+    // 1. Attempt native OpenAI-compatible function calling
+    const nativeRes = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: cfg.headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: options.model,
+        messages: options.messages,
+        tools: options.tools,
+        tool_choice: 'auto',
+        temperature: options.temperature ?? 0.25,
+        max_tokens: options.maxTokens ?? 1800,
+        stream: false,
+      }),
+    });
+
+    if (nativeRes.ok) {
+      const json = (await nativeRes.json()) as {
+        choices?: Array<{
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      };
+      const msg = json.choices?.[0]?.message;
+      const toolCalls: AgentToolCallResult[] = [];
+      for (const tc of msg?.tool_calls ?? []) {
+        const fnName = tc.function?.name;
+        if (!fnName) continue;
+        let parsedArgs: Record<string, unknown> = {};
+        if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
+          try {
+            const p = JSON.parse(tc.function.arguments);
+            if (p && typeof p === 'object') parsedArgs = p as Record<string, unknown>;
+          } catch {
+            parsedArgs = {};
+          }
+        }
+        toolCalls.push({
+          id: tc.id || `tc-${Date.now()}-${toolCalls.length}`,
+          name: fnName,
+          arguments: parsedArgs,
+        });
+      }
+      return {
+        content: typeof msg?.content === 'string' ? msg.content : '',
+        toolCalls,
+        toolStrategy: 'native',
+        provider: options.provider,
+        model: options.model,
+        usage: json.usage
+          ? {
+              promptTokens: json.usage.prompt_tokens,
+              completionTokens: json.usage.completion_tokens,
+              totalTokens: json.usage.total_tokens,
+            }
+          : undefined,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const errText = await nativeRes.text().catch(() => '');
+    const toolsUnsupported =
+      nativeRes.status === 400 ||
+      nativeRes.status === 422 ||
+      /tool|function_call|unsupported|not support|unknown parameter/i.test(errText);
+
+    if (!toolsUnsupported) {
+      const err = new Error(`${adapter.label} returned HTTP ${nativeRes.status}: ${errText.slice(0, 260) || nativeRes.statusText}`);
+      (err as Error & { statusCode?: number }).statusCode = nativeRes.status || 502;
+      throw err;
+    }
+
+    // 2. Documented fallback for models without native tool-calling support (same model, NO silent switch!)
+    const compactCatalog = options.tools
+      .map((t) => {
+        const fn = (t as { function?: { name?: string; description?: string; parameters?: { required?: string[] } } }).function;
+        return `- ${fn?.name}: ${fn?.description ?? ''} (required: ${(fn?.parameters?.required ?? []).join(', ') || 'none'})`;
+      })
+      .join('\n');
+
+    const fallbackMessages = options.messages.map((m) => {
+      if (m.role === 'tool') {
+        return {
+          role: 'user' as const,
+          content: `Tool execution result (${m.tool_call_id ?? 'tool'}): ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`,
+        };
+      }
+      if (m.role === 'assistant' && m.tool_calls?.length) {
+        return {
+          role: 'assistant' as const,
+          content: `${typeof m.content === 'string' ? m.content : ''} [Called tools: ${m.tool_calls.map((c) => c.function.name).join(', ')}]`.trim(),
+        };
+      }
+      return {
+        role: m.role as 'system' | 'user' | 'assistant',
+        content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n') : '',
+      };
+    });
+
+    fallbackMessages.unshift({
+      role: 'system',
+      content: `This model does not support native function calling. To invoke a real browser tool, emit ONE marker exactly like:\n[[VISION_TOOL_CALL:{"name":"browser_navigate","arguments":{"url":"https://example.com"}}]]\nAvailable browser tools:\n${compactCatalog}\nOnly emit a tool marker when real browser access is needed. Otherwise answer normally.`,
+    });
+
+    const envRes = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: cfg.headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: options.model,
+        messages: fallbackMessages,
+        temperature: options.temperature ?? 0.25,
+        max_tokens: options.maxTokens ?? 1800,
+        stream: false,
+      }),
+    });
+
+    if (!envRes.ok) {
+      const envErr = await envRes.text().catch(() => '');
+      const err = new Error(`${adapter.label} returned HTTP ${envRes.status}: ${envErr.slice(0, 260) || envRes.statusText}`);
+      (err as Error & { statusCode?: number }).statusCode = envRes.status || 502;
+      throw err;
+    }
+
+    const envJson = (await envRes.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    };
+    const rawContent = envJson.choices?.[0]?.message?.content ?? '';
+    const parsed = parseJsonEnvelope(rawContent);
+    return {
+      content: parsed.content,
+      toolCalls: parsed.toolCalls,
+      toolStrategy: 'json_envelope',
+      provider: options.provider,
+      model: options.model,
+      usage: envJson.usage
+        ? {
+            promptTokens: envJson.usage.prompt_tokens,
+            completionTokens: envJson.usage.completion_tokens,
+            totalTokens: envJson.usage.total_tokens,
+          }
+        : undefined,
+      latencyMs: Date.now() - start,
+      note: 'Model does not expose native function calling; using structured JSON tool-envelope orchestration on the same selected model.',
+    };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}

@@ -1,4 +1,5 @@
 import type { ColorPresetId, SpherePalette } from '../types/vision';
+import { lerpHexOklch as sphereLerpHexOklch } from './sphere/oklch';
 
 export interface RGB {
   r: number;
@@ -168,6 +169,11 @@ export function lerpHex(fromHex: string, toHex: string, t: number): string {
     g: a.g + (b.g - a.g) * k,
     b: a.b + (b.b - a.b) * k,
   });
+}
+
+/** Perceptual OKLCH shortest-arc interpolation preventing muddy midpoints. */
+export function lerpHexOklch(fromHex: string, toHex: string, t: number): string {
+  return sphereLerpHexOklch(fromHex, toHex, clamp(t, 0, 1));
 }
 
 export function adjustSaturationAndBrightness(
