@@ -100,6 +100,7 @@ import {
 import {
   KNOWN_VOICE_SITES,
   isDuplicateTranscript,
+  isLatestSpeechResultFinal,
   isIntentionalCancellation,
   matchWakePhrase,
   parseVoiceControlAction,
@@ -3290,10 +3291,7 @@ export default function App() {
       for (let i = 0; i < event.results.length; i++) {
         transcript += event.results[i][0].transcript;
       }
-      const latestResult = event.results.length > 0
-        ? event.results[event.results.length - 1]
-        : undefined;
-      const isFinal = Boolean(latestResult?.isFinal);
+      const isFinal = isLatestSpeechResultFinal(event.results);
       const clean = transcript.trim();
       latestTranscript = clean;
       setLiveTranscript(clean);
