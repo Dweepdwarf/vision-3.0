@@ -85,6 +85,8 @@ export class VisionAudioEngine {
   private previewEndedCb: (() => void) | null = null;
 
   private sensitivity = 0.65;
+  private outputVolume = 1.0;
+  private onMicEndedCb: ((reason: string) => void) | null = null;
   private lastSampleMs = 0;
   private wasVoiceActive = false;
   private silenceAccumMs = 0;
@@ -138,6 +140,25 @@ export class VisionAudioEngine {
 
   public setSensitivity(sensitivity: number): void {
     this.sensitivity = Math.min(1, Math.max(0.1, sensitivity));
+  }
+
+  public setOutputVolume(volume: number): void {
+    const clamped = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1.0;
+    this.outputVolume = clamped;
+    if (this.currentAudioEl) {
+      this.currentAudioEl.volume = clamped;
+    }
+    if (this.previewAudioEl) {
+      this.previewAudioEl.volume = clamped;
+    }
+  }
+
+  public getOutputVolume(): number {
+    return this.outputVolume;
+  }
+
+  public setOnMicEnded(cb: ((reason: string) => void) | null): void {
+    this.onMicEndedCb = cb;
   }
 
   public subscribe(listener: AudioTelemetryListener): () => void {
@@ -217,6 +238,14 @@ export class VisionAudioEngine {
 
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      const activeStream = this.micStream;
+      activeStream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          if (this.micStream !== activeStream) return;
+          this.stopMicrophone();
+          this.onMicEndedCb?.('Microphone disconnected.');
+        };
+      });
       const ctx = this.ensureContext();
       if (!ctx || !this.micAnalyser) {
         this.stopMicrophone();
@@ -330,6 +359,7 @@ export class VisionAudioEngine {
     this.currentObjectUrl = url;
     const audio = new Audio(url);
     audio.crossOrigin = 'anonymous';
+    audio.volume = this.outputVolume;
     this.currentAudioEl = audio;
     this.activePlayback = true;
     this.activePlaybackId = playbackId ?? null;
@@ -426,6 +456,7 @@ export class VisionAudioEngine {
     revokeOnStop: boolean,
   ): Promise<void> {
     const audio = new Audio(url);
+    audio.volume = this.outputVolume;
     this.previewAudioEl = audio;
     this.previewVoiceId = voiceId;
     this.previewEndedCb = onEnded ?? null;

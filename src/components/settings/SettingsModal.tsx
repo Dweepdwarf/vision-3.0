@@ -533,11 +533,17 @@ export function SettingsModal({
                 </div>
 
                 {telemetry && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
                       <div className="text-slate-500">Actually rendered</div>
                       <div className="mt-1 font-mono-tabular text-sm font-medium text-emerald-300">
                         {(telemetry.renderedParticles ?? telemetry.activeParticles).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
+                      <div className="text-slate-500">Ground particles</div>
+                      <div className="mt-1 font-mono-tabular text-sm font-medium text-sky-300">
+                        {(telemetry.groundParticles ?? 0).toLocaleString()}
                       </div>
                     </div>
                     <div className="rounded-lg border border-slate-500/15 bg-[#0a1020] p-3">
@@ -700,6 +706,48 @@ export function SettingsModal({
                   )}
                   {sliderRow('Speaking intensity', settings.particleEngine.speakingIntensity ?? 1.15, 0.0, 2.0, 0.05, (v) =>
                     onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, speakingIntensity: v } })),
+                  )}
+                  {sliderRow('Listening glow intensity', settings.particleEngine.listeningGlowIntensity ?? 1.15, 0.2, 2.5, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, listeningGlowIntensity: v } })),
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200">Living Particle Ground</span>
+                    <div className="flex items-center gap-4">
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.particleEngine.particleGroundEnabled !== false}
+                          onChange={(e) =>
+                            onUpdateSettings((p) => ({
+                              ...p,
+                              particleEngine: { ...p.particleEngine, particleGroundEnabled: e.target.checked },
+                            }))
+                          }
+                          className="accent-sky-400"
+                        />
+                        Enabled
+                      </label>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={settings.particleEngine.particleGroundAnimation !== false}
+                          onChange={(e) =>
+                            onUpdateSettings((p) => ({
+                              ...p,
+                              particleEngine: { ...p.particleEngine, particleGroundAnimation: e.target.checked },
+                            }))
+                          }
+                          className="accent-sky-400"
+                        />
+                        Animated waves
+                      </label>
+                    </div>
+                  </div>
+                  {sliderRow('Particle ground intensity', settings.particleEngine.particleGroundIntensity ?? 1.0, 0.0, 2.0, 0.05, (v) =>
+                    onUpdateSettings((p) => ({ ...p, particleEngine: { ...p.particleEngine, particleGroundIntensity: v } })),
                   )}
                 </div>
 

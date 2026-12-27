@@ -10,6 +10,7 @@ import {
   ParticleUniverseEngine,
   SphereGPUResourceManager,
   SpherePerformanceBudgetController,
+  buildParticleGroundBuffers,
   createEmptyNavarasaVector,
   describeHexColor,
   extractExpressionTags,
@@ -239,4 +240,35 @@ test('VISIONIdentityController builds honest live physical snapshot with Navaras
   assert.ok(prompt.includes('500,000'));
   assert.ok(prompt.includes('Panda'));
   assert.ok(prompt.includes('never claim biological feelings or consciousness'));
+});
+
+test('buildParticleGroundBuffers produces deterministic finite perspective ground buffers', () => {
+  const count = 10_000;
+  const g1 = buildParticleGroundBuffers(count);
+  const g2 = buildParticleGroundBuffers(count);
+  assert.equal(g1.count, count);
+  assert.equal(g1.positions.length, count * 3);
+  assert.equal(g1.meta.length, count * 4);
+  assert.equal(g1.totalGpuBytes, g1.positions.byteLength + g1.meta.byteLength);
+  assert.equal(g1.positions[0], g2.positions[0]);
+  assert.equal(g1.positions[count * 3 - 1], g2.positions[count * 3 - 1]);
+
+  let maxRadius = 0;
+  for (let i = 0; i < count; i++) {
+    const x = g1.positions[i * 3];
+    const y = g1.positions[i * 3 + 1];
+    const z = g1.positions[i * 3 + 2];
+    const seed = g1.meta[i * 4];
+    const radialNorm = g1.meta[i * 4 + 1];
+    const ringBias = g1.meta[i * 4 + 2];
+    const size = g1.meta[i * 4 + 3];
+    assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
+    assert.ok(Number.isFinite(seed) && seed >= 0 && seed <= 1);
+    assert.ok(Number.isFinite(radialNorm) && radialNorm >= 0 && radialNorm <= 1.2);
+    assert.ok(Number.isFinite(ringBias) && ringBias >= 0 && ringBias <= 1);
+    assert.ok(Number.isFinite(size) && size > 0);
+    const r = Math.hypot(x, z);
+    if (r > maxRadius) maxRadius = r;
+  }
+  assert.ok(maxRadius > 2 && maxRadius < 40, `Expected bounded ground radius, got ${maxRadius}`);
 });

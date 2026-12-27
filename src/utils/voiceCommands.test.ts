@@ -6,10 +6,12 @@ import {
   isDuplicateTranscript,
   isIntentionalCancellation,
   matchWakePhrase,
+  parseStandbyIntent,
   parseVoiceControlAction,
   prepareTextForSpeech,
   shouldAcceptRequestEvent,
   smoothBand,
+  stripReasoningBlocks,
 } from './voiceCommands';
 
 test('matchWakePhrase detects default VISION wake phrase and salutations', () => {
@@ -132,4 +134,53 @@ test('prepareTextForSpeech strips markdown, code fences, citations, and raw URLs
   assert.ok(!clean.includes('[1]'));
   assert.ok(clean.includes('Quantum computing'));
   assert.ok(clean.includes('Docs'));
+});
+
+test('parseStandbyIntent distinguishes explicit standby/sleep commands from ordinary questions', () => {
+  const positives = [
+    'go to sleep',
+    'Go to sleep.',
+    'please go to standby',
+    'standby',
+    'sleep now',
+    'stop listening',
+    'end conversation',
+    "that's all",
+    'so jao',
+    'bas',
+  ];
+  for (const phrase of positives) {
+    const intent = parseStandbyIntent(phrase);
+    assert.equal(intent.matched, true, `Expected standby intent for "${phrase}"`);
+    assert.equal(parseVoiceControlAction(phrase).type, 'enter_standby', `Expected enter_standby action for "${phrase}"`);
+  }
+
+  const negatives = [
+    'Why do humans need sleep?',
+    'Tell me about sleep cycles',
+    'What is standby power?',
+    'How much sleep do I need?',
+    'Explain REM sleep in simple words',
+    'Should I stop listening to this podcast?',
+  ];
+  for (const phrase of negatives) {
+    const intent = parseStandbyIntent(phrase);
+    assert.equal(intent.matched, false, `Did NOT expect standby intent for "${phrase}"`);
+    assert.notEqual(parseVoiceControlAction(phrase).type, 'enter_standby', `Did NOT expect enter_standby for "${phrase}"`);
+  }
+});
+
+test('stripReasoningBlocks and prepareTextForSpeech never speak hidden analysis tags', () => {
+  const raw =
+    '<think>Let me analyze the question step by step.</think>\nThe answer is 42.\n<reasoning>Hidden check</reasoning>\n<analysis>More internal notes</analysis>\n[internal reasoning] private thought [/internal reasoning]';
+  const stripped = stripReasoningBlocks(raw);
+  assert.ok(!stripped.includes('analyze the question'));
+  assert.ok(!stripped.includes('Hidden check'));
+  assert.ok(!stripped.includes('More internal notes'));
+  assert.ok(!stripped.includes('private thought'));
+  assert.ok(stripped.includes('The answer is 42.'));
+
+  const spoken = prepareTextForSpeech(raw);
+  assert.ok(!spoken.includes('analyze the question'));
+  assert.ok(spoken.includes('The answer is 42.'));
 });

@@ -32,6 +32,27 @@ test('VoiceStateMachine enforces valid 15-state transitions and turn-ID fencing'
   assert.ok(t2 > t1);
 });
 
+test('VoiceStateMachine supports thinking and returning_to_listening continuous conversation loop', () => {
+  const fsm = new VoiceStateMachine();
+  assert.equal(fsm.transition('initialising'), true);
+  assert.equal(fsm.transition('listening'), true);
+  assert.equal(fsm.isActiveConversation(), true);
+  assert.equal(fsm.transition('speech_detected'), true);
+  assert.equal(fsm.transition('transcribing'), true);
+  assert.equal(fsm.transition('understanding'), true);
+  assert.equal(fsm.transition('thinking'), true);
+  assert.equal(fsm.isActiveConversation(), true);
+  assert.equal(fsm.transition('generating_response'), true);
+  assert.equal(fsm.transition('speaking'), true);
+  assert.equal(fsm.transition('returning_to_listening'), true);
+  assert.equal(fsm.isActiveConversation(), true);
+  assert.equal(fsm.transition('listening'), true);
+  assert.equal(fsm.transition('returning_to_standby'), true);
+  assert.equal(fsm.isActiveConversation(), false);
+  assert.equal(fsm.transition('standby'), true);
+  assert.equal(fsm.isActiveConversation(), false);
+});
+
 test('LocalWakeWordEngine detects Indian English/Hindi variants, enforces cooldown, guards self-echo, and uploads zero bytes', () => {
   const engine = new LocalWakeWordEngine();
   engine.configure({ wakePhrase: 'VISION', enabled: true, sensitivity: 0.7, cooldownMs: 2000 });

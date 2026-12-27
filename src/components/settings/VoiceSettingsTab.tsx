@@ -279,6 +279,20 @@ export function VoiceSettingsTab({
                   })),
               )}
               {toggleRow(
+                'Continuous conversation',
+                'Keep listening turn-by-turn without pressing the mic until you say standby or sleep.',
+                (v.operatingMode ?? (v.wakeWordEnabled ? 'always_on_wake' : v.mode)) === 'continuous' || v.mode === 'continuous',
+                (checked) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    voice: {
+                      ...p.voice,
+                      mode: checked ? 'continuous' : 'push_to_talk',
+                      operatingMode: checked ? 'continuous' : (p.voice.wakeWordEnabled ? 'always_on_wake' : 'push_to_talk'),
+                    },
+                  })),
+              )}
+              {toggleRow(
                 'Mute microphone',
                 'Immediately disable all voice capture and wake-word monitoring.',
                 v.muted,
@@ -699,6 +713,18 @@ export function VoiceSettingsTab({
                   })),
                 'x',
               )}
+              {sliderRow(
+                'Audio volume',
+                v.outputVolume ?? 1.0,
+                0,
+                1.0,
+                0.02,
+                (val) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    voice: { ...p.voice, outputVolume: val },
+                  })),
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -827,7 +853,67 @@ export function VoiceSettingsTab({
                   },
                 })),
               )}
+              {sliderRow(
+                'Listening glow intensity',
+                settings.particleEngine.listeningGlowIntensity ?? 1.15,
+                0.2,
+                2.5,
+                0.05,
+                (val) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    particleEngine: { ...p.particleEngine, listeningGlowIntensity: val },
+                  })),
+              )}
+              {sliderRow(
+                'Speaking particle intensity',
+                settings.particleEngine.speakingIntensity ?? 1.15,
+                0.0,
+                2.0,
+                0.05,
+                (val) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    particleEngine: { ...p.particleEngine, speakingIntensity: val },
+                  })),
+              )}
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+              {toggleRow(
+                'Particle ground enabled',
+                'Render the GPU-driven perspective particle ground beneath VISION.',
+                settings.particleEngine.particleGroundEnabled !== false,
+                (checked) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    particleEngine: { ...p.particleEngine, particleGroundEnabled: checked },
+                  })),
+              )}
+              {toggleRow(
+                'Particle ground animation',
+                'Animate subtle ground waves, listening ripples, and pointer reactivity.',
+                settings.particleEngine.particleGroundAnimation !== false,
+                (checked) =>
+                  onUpdateSettings((p) => ({
+                    ...p,
+                    particleEngine: { ...p.particleEngine, particleGroundAnimation: checked },
+                  })),
+              )}
+            </div>
+
+            {sliderRow(
+              'Particle ground intensity',
+              settings.particleEngine.particleGroundIntensity ?? 1.0,
+              0.0,
+              2.0,
+              0.05,
+              (val) =>
+                onUpdateSettings((p) => ({
+                  ...p,
+                  particleEngine: { ...p.particleEngine, particleGroundIntensity: val },
+                })),
+            )}
           </section>
         </div>
       )}

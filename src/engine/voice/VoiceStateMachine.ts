@@ -13,22 +13,24 @@ const ALLOWED_TRANSITIONS: Record<VoiceFSMState, ReadonlySet<VoiceFSMState>> = {
   standby: new Set(['wake_detected', 'listening', 'disabled', 'error']),
   wake_detected: new Set(['greeting', 'listening', 'understanding', 'standby', 'disabled', 'error']),
   greeting: new Set(['listening', 'speech_detected', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  listening: new Set(['speech_detected', 'transcribing', 'understanding', 'returning_to_standby', 'standby', 'interrupted', 'disabled', 'error']),
-  speech_detected: new Set(['transcribing', 'understanding', 'listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  transcribing: new Set(['understanding', 'listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  understanding: new Set(['executing_task', 'generating_response', 'speaking', 'listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  executing_task: new Set(['generating_response', 'speaking', 'listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  generating_response: new Set(['speaking', 'listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  speaking: new Set(['interrupted', 'listening', 'returning_to_standby', 'standby', 'disabled', 'error']),
-  interrupted: new Set(['listening', 'speech_detected', 'understanding', 'returning_to_standby', 'standby', 'disabled', 'error']),
+  listening: new Set(['speech_detected', 'transcribing', 'understanding', 'thinking', 'returning_to_standby', 'standby', 'interrupted', 'disabled', 'error']),
+  speech_detected: new Set(['transcribing', 'understanding', 'thinking', 'listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
+  transcribing: new Set(['understanding', 'thinking', 'listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
+  understanding: new Set(['thinking', 'executing_task', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
+  thinking: new Set(['executing_task', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
+  executing_task: new Set(['thinking', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
+  generating_response: new Set(['speaking', 'listening', 'returning_to_listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
+  speaking: new Set(['interrupted', 'returning_to_listening', 'listening', 'returning_to_standby', 'standby', 'disabled', 'error']),
+  interrupted: new Set(['listening', 'returning_to_listening', 'speech_detected', 'understanding', 'thinking', 'returning_to_standby', 'standby', 'disabled', 'error']),
+  returning_to_listening: new Set(['listening', 'speech_detected', 'interrupted', 'returning_to_standby', 'standby', 'disabled', 'error']),
   returning_to_standby: new Set(['standby', 'disabled', 'wake_detected', 'listening', 'error']),
-  error: new Set(['initialising', 'standby', 'listening', 'disabled']),
+  error: new Set(['initialising', 'standby', 'listening', 'returning_to_listening', 'returning_to_standby', 'disabled']),
 };
 
 export type VoiceStateListener = (event: VoiceStateChangeEvent) => void;
 
 /**
- * Explicit, deterministic 15-state Voice Intelligence state machine.
+ * Explicit, deterministic Voice Intelligence state machine.
  * Enforces valid transitions, exposes observable history, and fences stale
  * callbacks so older speech streams can never corrupt a newer conversation turn.
  */
@@ -59,10 +61,12 @@ export class VoiceStateMachine {
       this.state === 'speech_detected' ||
       this.state === 'transcribing' ||
       this.state === 'understanding' ||
+      this.state === 'thinking' ||
       this.state === 'executing_task' ||
       this.state === 'generating_response' ||
       this.state === 'speaking' ||
-      this.state === 'interrupted'
+      this.state === 'interrupted' ||
+      this.state === 'returning_to_listening'
     );
   }
 

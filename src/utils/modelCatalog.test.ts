@@ -128,3 +128,36 @@ test('classifyHttpError and shouldTriggerFallback enforce strict explicit policy
   assert.equal(shouldTriggerFallback(enabledCfg, 'CANCELLED'), false);
   assert.equal(shouldTriggerFallback({ ...enabledCfg, onRateLimit: false }, 'RATE_LIMIT'), false);
 });
+
+test('normalizeOpenRouterModel handles nvidia/nemotron-3.5-super-vl:free accurately', () => {
+  const model = normalizeOpenRouterModel({
+    id: 'nvidia/nemotron-3.5-super-vl:free',
+    name: 'NVIDIA: Nemotron 3.5 Super VL (free)',
+    context_length: 1_000_000,
+    pricing: { prompt: '0', completion: '0' },
+    architecture: { input_modalities: ['text', 'image', 'video'], output_modalities: ['text'] },
+    supported_parameters: [
+      'include_reasoning',
+      'max_tokens',
+      'reasoning',
+      'response_format',
+      'seed',
+      'structured_outputs',
+      'temperature',
+      'tool_choice',
+      'tools',
+      'top_p',
+    ],
+  });
+  assert.ok(model);
+  assert.equal(model.id, 'nvidia/nemotron-3.5-super-vl:free');
+  assert.equal(model.provider, 'openrouter');
+  assert.equal(model.pricing?.isFree, true);
+  assert.equal(model.capabilities.vision, true);
+  assert.equal(model.capabilities.reasoning, true);
+  assert.equal(model.capabilities.toolCalling, true);
+  assert.equal(model.capabilities.jsonMode, true);
+  assert.ok(model.categories.includes('free'));
+  assert.ok(model.categories.includes('long_context'));
+  assert.ok(model.categories.includes('open_weights'));
+});

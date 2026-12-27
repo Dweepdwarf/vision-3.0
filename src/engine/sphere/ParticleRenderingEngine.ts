@@ -73,6 +73,14 @@ uniform vec3 uStop3;
 uniform vec3 uHighlight;
 uniform float uMotionMode;
 
+// Authoritative conversation expression uniforms applied directly to particle body
+uniform float uListeningGlow;        // 0..1 when listening or speech_detected
+uniform float uMicLevel;             // 0..1 real live microphone energy during listening
+uniform float uThinkingLevel;        // 0..1 when understanding/thinking/generating
+uniform float uSpeakingLevel;        // 0..1 when speaking TTS output
+uniform float uSleepLevel;           // 0..1 when resting/sleep/standby
+uniform float uListeningGlowGain;    // user setting 0..2
+
 varying vec3 vParticleColor;
 varying float vAlpha;
 varying float vLayer;
@@ -84,6 +92,7 @@ varying float vPartId;
 varying float vDepth;
 varying float vRim;
 varying float vEnergyBoost;
+varying float vListenPulse;
 
 vec3 swirlField(vec3 p, float t) {
   float sx = sin(p.y * 2.1 + t * 0.9) * cos(p.z * 1.8 - t * 0.65);
@@ -138,9 +147,27 @@ void main() {
   // Audio-reactive ripple on actual atomic sphere vertices
   float audioRipple = (sin(radial.y * 9.0 - uTime * 7.5) * uAudioMid + uAudioBass * 0.68) * 0.095 * (layer > 0.3 ? 1.0 : 0.5);
 
+  // Listening glow pulse: luminous waves travelling through the particle body driven by real mic input
+  float listenWave = 0.5 + 0.5 * sin(rLen * 4.8 - uTime * (2.6 + uMicLevel * 3.0) + radial.y * 2.2);
+  float listenRingPulse = pow(listenWave, 2.2) * (0.35 + uMicLevel * 1.15);
+  float listenPulse = uListeningGlow * listenRingPulse * uListeningGlowGain;
+  float listenDisp = listenPulse * 0.055 * (layer > 0.2 ? 1.0 : 0.45);
+
+  // Thinking orbital reorganization: deliberate coherent phase curl across layers
+  float thinkTwist = uThinkingLevel * (0.55 + 0.45 * sin(uTime * 1.8 + layer * 1.6)) * 0.09;
+  pos.xz = rot2(thinkTwist * (layer - 1.2)) * pos.xz;
+  float thinkRadial = uThinkingLevel * sin(radial.x * 3.2 - radial.z * 3.2 + uTime * 2.4) * 0.036;
+
+  // Sleep calm damping
+  float calmMult = mix(1.0, 0.42, uSleepLevel);
+
   // Assemble live atomic sphere position
   float effectiveScale = mix(1.0, uRadialScale, layer < 2.6 ? 1.0 : 0.55);
-  pos = pos * effectiveScale + radial * (breath + waveDisp + attrDisp + audioRipple) + swirl * turbAmp + flow + disDir * disBurst;
+  pos = pos * effectiveScale
+    + radial * ((breath + waveDisp + thinkRadial) * calmMult + attrDisp + audioRipple + listenDisp)
+    + swirl * (turbAmp * calmMult)
+    + flow * calmMult
+    + disDir * disBurst;
 
   // --- 5. Shape-aware morphological animation around the REAL active head pivot ---
   vec3 mPos = aMorphPos;
@@ -282,9 +309,29 @@ void main() {
     finalCol = mix(liveAtomicCol, tintedAnat, anatMix);
   }
 
-  // Highlight particles Energized by cursor trail or click pulse wave
+  // Luminous listening glow spreads across actual particle body preserving physical identity hues
+  if (listenPulse > 0.005) {
+    vec3 listenTint = mix(uStop0, uHighlight, 0.38);
+    float bodySpread = clamp(listenPulse * (0.42 + uMicLevel * 0.48), 0.0, 0.72);
+    finalCol = mix(finalCol, listenTint, bodySpread * 0.55);
+    energyBoost += listenPulse * 0.68;
+  }
+
+  // Subtle thinking harmonic shimmer
+  if (uThinkingLevel > 0.01) {
+    float tBand = 0.5 + 0.5 * sin(atan(radial.z, radial.x) * 3.0 - uTime * 3.1 + layer * 1.4);
+    finalCol = mix(finalCol, mix(uStop1, uHighlight, 0.32), uThinkingLevel * tBand * 0.24);
+    energyBoost += uThinkingLevel * tBand * 0.22;
+  }
+
+  // Subtle speaking luminance boost coupled to live output energy
+  if (uSpeakingLevel > 0.01) {
+    energyBoost += uSpeakingLevel * (0.14 + uAudioEnergy * 0.52);
+  }
+
+  // Highlight particles energized by cursor trail, click pulse wave, or active voice state
   if (energyBoost > 0.01) {
-    finalCol = mix(finalCol, uHighlight, clamp(energyBoost * 0.42, 0.0, 0.5));
+    finalCol = mix(finalCol, uHighlight, clamp(energyBoost * 0.38, 0.0, 0.52));
   }
 
   vParticleColor = finalCol;
@@ -295,6 +342,7 @@ void main() {
   vMorphColorBlend = morphColorBlend;
   vPartId = partId;
   vEnergyBoost = energyBoost;
+  vListenPulse = clamp(listenPulse, 0.0, 1.5);
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   gl_Position = projectionMatrix * mvPosition;
@@ -306,13 +354,14 @@ void main() {
   vRim = pow(1.0 - abs(dot(viewNormal, viewDir)), 1.7);
 
   float layerSizeMult = layer < 0.5 ? 1.18 : layer < 1.5 ? 0.96 : layer < 2.5 ? 0.84 : 0.72;
-  float audioSizeBoost = 1.0 + uAudioEnergy * 0.22 + waveCrest * 0.16 + energyBoost * 0.35;
+  float audioSizeBoost = 1.0 + uAudioEnergy * 0.24 + waveCrest * 0.16 + energyBoost * 0.32 + clamp(listenPulse, 0.0, 1.0) * 0.24;
   float pointPx = uBaseSize * sizeRaw * layerSizeMult * audioSizeBoost * (4.6 / dist) * uPixelRatio;
   gl_PointSize = clamp(pointPx, 1.0, 28.0 * uPixelRatio);
 
   float baseAlpha = layer < 0.5 ? 0.68 : layer < 1.5 ? 0.76 : layer < 2.5 ? 0.46 : 0.28;
   float morphAlpha = mix(baseAlpha, morphColorBlend > 0.5 ? 0.93 : 0.82, uMorphAmount);
-  vAlpha = morphAlpha * (0.72 + 0.28 * waveCrest + energyBoost * 0.15) * clamp(1.0 - uDispersion * 0.25, 0.45, 1.0);
+  float stateAlpha = 1.0 + clamp(listenPulse, 0.0, 1.0) * 0.22 + uSpeakingLevel * uAudioEnergy * 0.14 - uSleepLevel * 0.18;
+  vAlpha = clamp(morphAlpha * stateAlpha * (0.72 + 0.28 * waveCrest + energyBoost * 0.14), 0.18, 1.0) * clamp(1.0 - uDispersion * 0.25, 0.45, 1.0);
 }
 `;
 
@@ -321,6 +370,9 @@ uniform float uBrightness;
 uniform float uGlow;
 uniform float uDensityAlphaScale;
 uniform vec3 uStop0;
+uniform float uListeningGlow;
+uniform float uListeningGlowGain;
+uniform float uMicLevel;
 
 varying vec3 vParticleColor;
 varying float vAlpha;
@@ -333,21 +385,24 @@ varying float vPartId;
 varying float vDepth;
 varying float vRim;
 varying float vEnergyBoost;
+varying float vListenPulse;
 
 void main() {
   vec2 cxy = 2.0 * gl_PointCoord - 1.0;
   float r2 = dot(cxy, cxy);
   if (r2 > 1.0) discard;
 
-  float core = exp(-r2 * 5.2);
-  float halo = exp(-r2 * 2.1) * 0.36;
+  float core = exp(-r2 * 5.0);
+  float haloSpread = mix(2.1, 1.35, clamp(uListeningGlow * uListeningGlowGain * 0.5, 0.0, 0.85));
+  float halo = exp(-r2 * haloSpread) * (0.36 + vListenPulse * 0.28 + uListeningGlow * 0.14 * uListeningGlowGain);
   float falloff = core + halo;
 
-  vec3 col = vParticleColor * (0.88 + uBrightness * 0.26 + vEnergyBoost * 0.24);
-  col += uStop0 * vRim * (vMorphAmount > 0.2 ? 0.24 : 0.15) * uGlow * 0.58;
+  float listenBright = 1.0 + (uListeningGlow * 0.28 + vListenPulse * 0.24 + uMicLevel * uListeningGlow * 0.22) * uListeningGlowGain;
+  vec3 col = vParticleColor * (0.88 + uBrightness * 0.26 + vEnergyBoost * 0.22) * listenBright;
+  col += uStop0 * vRim * (vMorphAmount > 0.2 ? 0.24 : 0.15) * uGlow * (0.58 + uListeningGlow * 0.52 * uListeningGlowGain);
 
-  col = col / (1.0 + max(vec3(0.0), col - 0.62) * 0.65);
-  col = mix(col, col * 1.18 + vec3(0.06), core * 0.32 * (0.6 + vWaveCrest * 0.4 + vEnergyBoost * 0.3));
+  col = col / (1.0 + max(vec3(0.0), col - 0.68) * 0.62);
+  col = mix(col, col * 1.18 + vec3(0.06), core * 0.34 * (0.6 + vWaveCrest * 0.4 + vEnergyBoost * 0.3 + vListenPulse * 0.35));
 
   float alpha = falloff * vAlpha * uDensityAlphaScale;
   if (alpha < 0.01) discard;
@@ -440,6 +495,12 @@ export function createSphereShaderMaterial(pixelRatio: number): THREE.ShaderMate
       uBrightness: { value: 1.08 },
       uGlow: { value: 1.05 },
       uDensityAlphaScale: { value: 1.0 },
+      uListeningGlow: { value: 0.0 },
+      uMicLevel: { value: 0.0 },
+      uThinkingLevel: { value: 0.0 },
+      uSpeakingLevel: { value: 0.0 },
+      uSleepLevel: { value: 0.0 },
+      uListeningGlowGain: { value: 1.15 },
     },
   });
 }
@@ -468,3 +529,281 @@ export function createOrbitRingMaterial(
     },
   });
 }
+
+// ---------------------------------------------------------------------------
+// GPU-Rendered Perspective Particle Ground Field
+// ---------------------------------------------------------------------------
+
+export interface ParticleGroundBuffers {
+  count: number;
+  positions: Float32Array;
+  meta: Float32Array; // [seed, radialNorm, ringBias, size]
+  totalGpuBytes: number;
+}
+
+/**
+ * Generates deterministic, GPU-friendly particle ground buffers combining:
+ * - Concentric radial perspective rings radiating beneath VISION
+ * - Structured undulating lattice points across depth
+ * - Organic drifting surface dust for natural depth perception
+ * Zero allocations during runtime rendering; uploaded once to WebGL buffers.
+ */
+export function buildParticleGroundBuffers(count: number): ParticleGroundBuffers {
+  const safeCount = Math.max(2000, Math.min(80_000, Math.floor(count)));
+  const positions = new Float32Array(safeCount * 3);
+  const meta = new Float32Array(safeCount * 4);
+
+  // Deterministic PRNG (Mulberry32) so tests and visuals are reproducible
+  let seedState = 0x51a7c3d9;
+  const rand = () => {
+    seedState = (seedState + 0x6d2b79f5) | 0;
+    let t = Math.imul(seedState ^ (seedState >>> 15), 1 | seedState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const ringCount = Math.floor(safeCount * 0.56);
+  const gridCount = Math.floor(safeCount * 0.28);
+  const dustCount = safeCount - ringCount - gridCount;
+  const maxRadius = 15.5;
+
+  let cursor = 0;
+
+  // 1. Concentric luminous wave rings beneath VISION
+  const numRings = 26;
+  for (let i = 0; i < ringCount; i++) {
+    const ringIdx = i % numRings;
+    const u = (ringIdx + 0.5) / numRings;
+    // Slightly denser near VISION for rich perspective falloff
+    const r = 0.85 + Math.pow(u, 1.32) * (maxRadius - 0.85) + (rand() - 0.5) * 0.22;
+    const theta = rand() * Math.PI * 2;
+    const x = Math.cos(theta) * r * 1.18;
+    const z = Math.sin(theta) * r;
+    const y = (rand() - 0.5) * 0.04;
+
+    const p3 = cursor * 3;
+    positions[p3] = x;
+    positions[p3 + 1] = y;
+    positions[p3 + 2] = z;
+
+    const m4 = cursor * 4;
+    meta[m4] = rand();
+    meta[m4 + 1] = Math.min(1, r / maxRadius);
+    meta[m4 + 2] = 0.92; // ring particle bias
+    meta[m4 + 3] = 0.72 + rand() * 0.65;
+    cursor++;
+  }
+
+  // 2. Perspective wave grid field
+  const cols = Math.max(16, Math.round(Math.sqrt(gridCount * 1.35)));
+  const rows = Math.max(12, Math.ceil(gridCount / cols));
+  for (let i = 0; i < gridCount; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const gx = (col / Math.max(1, cols - 1) - 0.5) * 30.0 + (rand() - 0.5) * 0.28;
+    const gz = (row / Math.max(1, rows - 1) - 0.5) * 24.0 + (rand() - 0.5) * 0.28;
+    const r = Math.hypot(gx / 1.18, gz);
+
+    const p3 = cursor * 3;
+    positions[p3] = gx;
+    positions[p3 + 1] = 0;
+    positions[p3 + 2] = gz;
+
+    const m4 = cursor * 4;
+    meta[m4] = rand();
+    meta[m4 + 1] = Math.min(1, r / maxRadius);
+    meta[m4 + 2] = 0.35;
+    meta[m4 + 3] = 0.58 + rand() * 0.52;
+    cursor++;
+  }
+
+  // 3. Organic ambient horizon dust floating just above the plane
+  for (let i = 0; i < dustCount; i++) {
+    const r = 0.6 + Math.pow(rand(), 0.78) * (maxRadius * 0.95);
+    const theta = rand() * Math.PI * 2;
+    const x = Math.cos(theta) * r * 1.2;
+    const z = Math.sin(theta) * r;
+    const y = (rand() - 0.22) * 0.55;
+
+    const p3 = cursor * 3;
+    positions[p3] = x;
+    positions[p3 + 1] = y;
+    positions[p3 + 2] = z;
+
+    const m4 = cursor * 4;
+    meta[m4] = rand();
+    meta[m4 + 1] = Math.min(1, r / maxRadius);
+    meta[m4 + 2] = 0.08;
+    meta[m4 + 3] = 0.45 + rand() * 0.85;
+    cursor++;
+  }
+
+  return {
+    count: safeCount,
+    positions,
+    meta,
+    totalGpuBytes: positions.byteLength + meta.byteLength,
+  };
+}
+
+export const GROUND_VERTEX_SHADER = /* glsl */ `
+attribute vec4 aGroundMeta; // [seed, radialNorm, ringBias, size]
+
+uniform float uTime;
+uniform float uPixelRatio;
+uniform float uIntensity;
+uniform float uAnimate;
+uniform float uAudioEnergy;
+uniform float uAudioBass;
+uniform float uAudioMid;
+uniform float uListeningGlow;
+uniform float uMicLevel;
+uniform float uThinkingLevel;
+uniform float uSpeakingLevel;
+uniform float uSleepLevel;
+
+uniform vec3 uPointerGround;
+uniform float uPointerActive;
+uniform float uPulseProgress;
+uniform float uPulseStrength;
+
+uniform vec3 uStop0;
+uniform vec3 uStop1;
+uniform vec3 uStop2;
+uniform vec3 uHighlight;
+
+varying vec3 vColor;
+varying float vAlpha;
+varying float vCrest;
+
+void main() {
+  float seed = aGroundMeta.x;
+  float rNorm = aGroundMeta.y;
+  float ringBias = aGroundMeta.z;
+  float sizeRaw = aGroundMeta.w;
+
+  vec3 pos = position;
+  float t = uTime * uAnimate;
+  float dist = length(vec2(pos.x * 0.85, pos.z));
+
+  // Concentric calm harmonic ripples radiating outward from beneath VISION
+  float baseSpeed = mix(0.85, 2.05, clamp(uListeningGlow * 0.65 + uSpeakingLevel * 0.85 + uThinkingLevel * 0.55, 0.0, 1.0));
+  baseSpeed *= mix(1.0, 0.32, uSleepLevel);
+  float radialWave = sin(dist * 1.45 - t * baseSpeed * 1.3 + seed * 0.25);
+  float crossWave = cos(pos.x * 0.48 + t * 0.52) * sin(pos.z * 0.56 - t * 0.44);
+  float stateAmp = 1.0 + uListeningGlow * (0.45 + uMicLevel * 1.25) + uSpeakingLevel * (0.35 + uAudioEnergy * 1.35 + uAudioBass * 0.65) + uThinkingLevel * 0.3;
+  stateAmp *= mix(1.0, 0.38, uSleepLevel);
+
+  float waveH = (radialWave * 0.62 + crossWave * 0.38) * 0.16 * stateAmp * (1.0 - rNorm * 0.42);
+  float crest = clamp(0.5 + 0.5 * radialWave, 0.0, 1.0);
+
+  // Outward traveling listening pulse wave
+  float listenWaveBoost = 0.0;
+  if (uListeningGlow > 0.01) {
+    float wavePhase = fract(t * 0.42);
+    float ringPos = wavePhase * 12.0;
+    float band = exp(-pow((dist - ringPos) * 0.9, 2.0));
+    listenWaveBoost = band * uListeningGlow * (0.45 + uMicLevel * 0.95);
+    waveH += listenWaveBoost * 0.22;
+  }
+
+  // Click shockwave ripple across the particle floor
+  float clickRipple = 0.0;
+  if (uPulseStrength > 0.005 && uPulseProgress > 0.0 && uPulseProgress < 1.0) {
+    float shockR = uPulseProgress * 14.5;
+    float sBand = exp(-pow((dist - shockR) * 1.15, 2.0));
+    clickRipple = sBand * (1.0 - uPulseProgress) * uPulseStrength;
+    waveH += clickRipple * 0.28;
+  }
+
+  // Interactive pointer ripple on the particle ground plane
+  float ptrBoost = 0.0;
+  if (uPointerActive > 0.01) {
+    float pd = length(pos.xz - uPointerGround.xz);
+    float falloff = exp(-(pd * pd) / 6.2);
+    float ripple = sin(pd * 3.2 - t * 4.5) * falloff * uPointerActive;
+    waveH += ripple * 0.24;
+    ptrBoost = falloff * uPointerActive * 0.85;
+  }
+
+  pos.y += waveH;
+
+  // Identity purple + blue ground colour harmony driven by Colour Alchemy stops
+  float colourMix = clamp(0.5 + 0.5 * sin(dist * 0.55 - t * 0.42 + pos.x * 0.14), 0.0, 1.0);
+  vec3 baseCol = mix(uStop1, uStop0, colourMix);
+  baseCol = mix(baseCol, uStop2, clamp(crest * 0.34 + ringBias * 0.22, 0.0, 0.55));
+  float highlightAmt = clamp(listenWaveBoost * 0.5 + clickRipple * 0.65 + ptrBoost * 0.48 + pow(crest, 4.0) * (0.14 + uAudioMid * 0.35), 0.0, 0.72);
+  baseCol = mix(baseCol, uHighlight, highlightAmt);
+
+  // Perspective distance fade and horizon vignette so ground never obstructs text/controls
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  float camDist = max(1.0, -mvPosition.z);
+
+  float innerClear = smoothstep(0.35, 2.4, dist);
+  float radialFade = 1.0 - smoothstep(0.46, 0.98, rNorm);
+  float nearFade = smoothstep(1.2, 4.0, camDist);
+  float farFade = 1.0 - smoothstep(12.0, 26.0, camDist);
+  float waveAlpha = 0.26 + 0.5 * crest + listenWaveBoost * 0.5 + clickRipple * 0.6 + ptrBoost * 0.45 + uAudioEnergy * uSpeakingLevel * 0.32;
+  float ringMult = mix(0.68, 1.08, ringBias);
+  float sleepFade = mix(1.0, 0.46, uSleepLevel);
+
+  vAlpha = clamp(waveAlpha * radialFade * nearFade * farFade * (0.55 + 0.45 * innerClear) * ringMult * sleepFade * uIntensity, 0.0, 0.9);
+  vColor = baseCol * (0.85 + crest * 0.4 + listenWaveBoost * 0.45 + uSpeakingLevel * uAudioEnergy * 0.35);
+  vCrest = crest;
+
+  float ptSize = (1.55 + sizeRaw * 1.45 + listenWaveBoost * 1.2 + ptrBoost * 1.1 + clickRipple * 1.4 + uAudioEnergy * 0.9) * (6.2 / camDist) * uPixelRatio;
+  gl_PointSize = clamp(ptSize, 1.0, 14.0 * uPixelRatio);
+}
+`;
+
+export const GROUND_FRAGMENT_SHADER = /* glsl */ `
+varying vec3 vColor;
+varying float vAlpha;
+varying float vCrest;
+
+void main() {
+  vec2 cxy = 2.0 * gl_PointCoord - 1.0;
+  float r2 = dot(cxy, cxy);
+  if (r2 > 1.0) discard;
+  float core = exp(-r2 * 4.4);
+  float halo = exp(-r2 * 1.8) * 0.35;
+  float a = (core + halo) * vAlpha;
+  if (a < 0.01) discard;
+  vec3 col = vColor + vec3(0.05, 0.07, 0.14) * core * vCrest;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.88));
+}
+`;
+
+export function createParticleGroundMaterial(pixelRatio: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: GROUND_VERTEX_SHADER,
+    fragmentShader: GROUND_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uPixelRatio: { value: Math.min(2, pixelRatio) },
+      uIntensity: { value: 1.0 },
+      uAnimate: { value: 1.0 },
+      uAudioEnergy: { value: 0.0 },
+      uAudioBass: { value: 0.0 },
+      uAudioMid: { value: 0.0 },
+      uListeningGlow: { value: 0.0 },
+      uMicLevel: { value: 0.0 },
+      uThinkingLevel: { value: 0.0 },
+      uSpeakingLevel: { value: 0.0 },
+      uSleepLevel: { value: 0.0 },
+      uPointerGround: { value: new THREE.Vector3(0, 0, 0) },
+      uPointerActive: { value: 0.0 },
+      uPulseProgress: { value: 0.0 },
+      uPulseStrength: { value: 0.0 },
+      uStop0: { value: new THREE.Color('#3b82f6') },
+      uStop1: { value: new THREE.Color('#7c3aed') },
+      uStop2: { value: new THREE.Color('#22d3ee') },
+      uHighlight: { value: new THREE.Color('#e0f2fe') },
+    },
+  });
+}
+

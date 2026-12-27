@@ -53,6 +53,8 @@ import { VisionLogo } from './VisionLogo';
 import { ShortcutIcon } from './settings/ShortcutIcon';
 import { HomeModelPicker } from './HomeModelPicker';
 import { LiveCaptionOverlay } from './LiveCaptionOverlay';
+import { LiveChatCorner } from './LiveChatCorner';
+import { JarvisLiveOverlay } from './JarvisLiveOverlay';
 
 interface CenterWorkspaceProps {
   engineState: AtomicEngineState;
@@ -121,6 +123,19 @@ interface CenterWorkspaceProps {
   captionSettings: CaptionSettings;
   onCycleCaptionMode: () => void;
   onRetryLastSpeech: () => void;
+  liveTranscript?: string;
+  autoSpeak?: boolean;
+  speechSource?: 'elevenlabs' | 'browser' | null;
+  liveChatOpen?: boolean;
+  onToggleLiveChat?: () => void;
+  onToggleAutoSpeak?: () => void;
+  jarvisLiveOpen?: boolean;
+  onToggleJarvisLive?: () => void;
+  elevenConfigured?: boolean;
+  selectedBrowserVoiceURI?: string;
+  onSelectBrowserVoiceURI?: (uri: string) => void;
+  onPreviewBrowserVoice?: () => void;
+  lastAssistantMessage?: string;
 }
 
 function GoogleIcon() {
@@ -234,6 +249,19 @@ export function CenterWorkspace({
   captionSettings,
   onCycleCaptionMode,
   onRetryLastSpeech,
+  liveTranscript = '',
+  autoSpeak = true,
+  speechSource = null,
+  liveChatOpen = true,
+  onToggleLiveChat,
+  onToggleAutoSpeak,
+  jarvisLiveOpen = false,
+  onToggleJarvisLive,
+  elevenConfigured = false,
+  selectedBrowserVoiceURI,
+  onSelectBrowserVoiceURI,
+  onPreviewBrowserVoice,
+  lastAssistantMessage = '',
 }: CenterWorkspaceProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -320,8 +348,25 @@ export function CenterWorkspace({
         colorWave={engineState.appearance.palette.energyWaves}
       />
 
-      {/* Top-right floating status pill + spread toggle + discreet controls toggle */}
+      {/* Top-right floating status pill + Live Voice + spread toggle + discreet controls toggle */}
       <div className="pointer-events-none absolute right-5 top-4 z-20 flex items-center gap-2">
+        {onToggleJarvisLive && (
+          <button
+            type="button"
+            onClick={onToggleJarvisLive}
+            data-testid="jarvis-live-btn"
+            title="Open full-stage Live Voice mode"
+            className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+              jarvisLiveOpen || isListening || voiceSessionState === 'speaking'
+                ? 'border-sky-400/60 bg-sky-500/22 text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.3)]'
+                : 'border-violet-400/35 bg-violet-500/15 text-violet-100 hover:border-sky-400/50 hover:bg-sky-500/20'
+            }`}
+          >
+            <Mic className="h-3 w-3" />
+            <span>Live Voice</span>
+          </button>
+        )}
+
         {messages.length > 0 && (
           <button
             type="button"
@@ -656,7 +701,33 @@ export function CenterWorkspace({
 
       {/* Spacer keeping identity & composer anchored cleanly below the hero sphere; passes pointer events to full-bleed sphere canvas */}
       <div className="pointer-events-none relative z-10 min-h-0 flex-1 overflow-hidden">
-        {!showThread && (
+        {!showThread && !jarvisLiveOpen && (
+          <LiveChatCorner
+            messages={messages}
+            liveTranscript={liveTranscript}
+            isSending={isSending}
+            isListening={isListening}
+            voiceSessionState={voiceSessionState}
+            voiceMuted={voiceMuted}
+            autoSpeak={autoSpeak}
+            voiceError={voiceError}
+            speechSource={speechSource}
+            aiOnline={aiOnline}
+            inputValue={inputValue}
+            onInputChange={onInputChange}
+            onSend={onSend}
+            onCancelStream={onCancelStream}
+            onToggleVoice={onToggleVoice}
+            onToggleAutoSpeak={() => onToggleAutoSpeak?.()}
+            onStopSpeaking={onStopSpeaking}
+            onSpeakMessage={onSpeakMessage}
+            onOpenFullChat={onToggleThread}
+            onOpenSecrets={onOpenSecrets}
+            open={liveChatOpen}
+            onToggleOpen={() => onToggleLiveChat?.()}
+          />
+        )}
+        {!showThread && !liveChatOpen && !jarvisLiveOpen && (
           <LiveCaptionOverlay
             caption={liveCaption}
             settings={captionSettings}
@@ -792,6 +863,7 @@ export function CenterWorkspace({
       </div>
 
       {/* Lower identity + inline modes + single-line composer + 4 rounded quick buttons */}
+      {!jarvisLiveOpen && (
       <div className="pointer-events-none relative z-10 shrink-0 px-6 pb-12 pt-1">
         {!showThread && (
           <div className="mb-5 flex flex-col items-center text-center">
@@ -1115,6 +1187,32 @@ export function CenterWorkspace({
           </div>
         </div>
       </div>
+      )}
+      <JarvisLiveOverlay
+        open={jarvisLiveOpen}
+        onClose={() => onToggleJarvisLive?.()}
+        isListening={isListening}
+        isSending={isSending}
+        voiceSessionState={voiceSessionState}
+        voiceMuted={voiceMuted}
+        voiceError={voiceError}
+        liveTranscript={liveTranscript}
+        lastAssistantMessage={lastAssistantMessage}
+        speechSource={speechSource}
+        elevenConfigured={elevenConfigured}
+        aiOnline={aiOnline}
+        activeModelName={activeModelName}
+        selectedVoiceURI={selectedBrowserVoiceURI}
+        onSelectVoiceURI={(uri) => onSelectBrowserVoiceURI?.(uri)}
+        onToggleVoice={onToggleVoice}
+        onStopSpeaking={onStopSpeaking}
+        onOpenChat={() => {
+          onToggleJarvisLive?.();
+          if (!showThread) onToggleThread();
+        }}
+        onOpenSecrets={onOpenSecrets}
+        onPreviewVoice={() => onPreviewBrowserVoice?.()}
+      />
       <HomeModelPicker
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}

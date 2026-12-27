@@ -404,7 +404,7 @@ export function LivingEnergyWaves({
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-[250px] w-full select-none [mask-image:linear-gradient(to_bottom,transparent_0%,black_32%,black_100%)]"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-[220px] w-full select-none opacity-35 [mask-image:linear-gradient(to_bottom,transparent_0%,black_40%,black_100%)]"
     />
   );
 }

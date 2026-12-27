@@ -35,8 +35,10 @@ import {
   SphereGPUResourceManager,
   SpherePerformanceBudgetController,
   SpeechSynchronizationEngine,
+  buildParticleGroundBuffers,
   buildSphereDiagnostics,
   createOrbitRingMaterial,
+  createParticleGroundMaterial,
   createSphereShaderMaterial,
   mapLegacyPresetToQualityLevel,
   type CompactParticleBuffers,
@@ -185,11 +187,25 @@ export class AtomicParticleEngine {
   private material: THREE.ShaderMaterial | null = null;
   private buffers: CompactParticleBuffers | null = null;
   private orbitalRings: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial; baseTiltX: number; baseTiltZ: number; spin: number }> = [];
+  private groundPoints: THREE.Points | null = null;
+  private groundGeometry: THREE.BufferGeometry | null = null;
+  private groundMaterial: THREE.ShaderMaterial | null = null;
+  private groundParticleCount = 0;
+
+  // Smoothed state expression weights (0..1) so transitions feel alive and never snap
+  private listeningLevel = 0;
+  private thinkingLevel = 0;
+  private speakingLevel = 0;
+  private sleepLevel = 0;
+  private groundTime = 0;
+  private groundPointerActive = 0;
 
   // Reusable math scratch (zero per-frame allocations)
   private readonly pointerNdc = new THREE.Vector2(0, 0);
   private readonly pointerRaycaster = new THREE.Raycaster();
   private readonly interactionPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1.85);
+  private readonly groundHitWorld = new THREE.Vector3(0, -1.85, 0);
   private readonly planeNormal = new THREE.Vector3(0, 0, 1);
   private readonly pointerHitWorld = new THREE.Vector3(0, 0, 0);
   private readonly pointerLocal = new THREE.Vector3(0, 0, 0);
@@ -311,6 +327,7 @@ export class AtomicParticleEngine {
     this.contextRestoredHandler = () => {
       this.gpuResources.markContextRestored();
       this.rebuildParticleSystem(this.currentParticleCount);
+      this.buildParticleGround();
     };
     canvas.addEventListener('webglcontextlost', this.contextLostHandler);
     canvas.addEventListener('webglcontextrestored', this.contextRestoredHandler);
@@ -318,8 +335,9 @@ export class AtomicParticleEngine {
     // Compute initial immersive viewport framing from true sphere bounds in the clear sky stage
     this.fitCameraToBounds(this.activeBounds, true);
 
-    // Build orbital energy rings + initial particle universe
+    // Build orbital energy rings, GPU particle ground + initial particle universe
     this.buildOrbitalRings();
+    this.buildParticleGround();
     const initialCount = this.budgetController.getAllocatableCount(this.isSoftwareGl);
     this.rebuildParticleSystem(initialCount);
 
@@ -348,6 +366,36 @@ export class AtomicParticleEngine {
       this.orbitalRings.push({ mesh, mat, baseTiltX: s.tiltX, baseTiltZ: s.tiltZ, spin: s.spin });
       this.gpuResources.recordAllocation(`ring-${s.radius}`, 128 * 8 * 32);
     }
+  }
+
+  private buildParticleGround(): void {
+    if (this.groundPoints) {
+      this.scene.remove(this.groundPoints);
+    }
+    this.groundGeometry?.dispose();
+    this.groundMaterial?.dispose();
+
+    // Hardware-adaptive ground particle count (smooth on RTX 3050 & responsive on software GL)
+    const targetGroundCount = this.isSoftwareGl ? 9_000 : 32_000;
+    const buffers = buildParticleGroundBuffers(targetGroundCount);
+    this.groundParticleCount = buffers.count;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
+    geo.setAttribute('aGroundMeta', new THREE.BufferAttribute(buffers.meta, 4));
+    geo.setDrawRange(0, buffers.count);
+
+    const mat = createParticleGroundMaterial(this.isSoftwareGl ? 1 : Math.min(2, window.devicePixelRatio || 1));
+    const pts = new THREE.Points(geo, mat);
+    pts.frustumCulled = false;
+    pts.position.set(0, -1.85, -1.6);
+    pts.rotation.x = 0.08; // gentle perspective tilt framing VISION above the living particle floor
+
+    this.groundGeometry = geo;
+    this.groundMaterial = mat;
+    this.groundPoints = pts;
+    this.scene.add(pts);
+    this.gpuResources.recordAllocation('particle-ground', buffers.totalGpuBytes);
   }
 
   private rebuildParticleSystem(targetCount: number): void {
@@ -477,6 +525,11 @@ export class AtomicParticleEngine {
         this.pointerVel.set(vx, vy, vz);
         this.prevPointerLocal.copy(this.pointerLocal);
         this.pointerActive = Math.min(1.0, Math.max(this.pointerActive, 0.72 * Math.min(1.4, mouseSens)));
+        if (this.groundPoints && this.pointerRaycaster.ray.intersectPlane(this.groundPlane, this.groundHitWorld)) {
+          this.groundHitWorld.x -= this.groundPoints.position.x;
+          this.groundHitWorld.z -= this.groundPoints.position.z;
+          this.groundPointerActive = Math.min(1.0, Math.max(this.groundPointerActive, 0.9 * Math.min(1.3, mouseSens)));
+        }
       }
 
       if (!this.isDragging) return;
@@ -725,11 +778,54 @@ export class AtomicParticleEngine {
     const pe = st.particleEngine;
     const idleScale = clamp(pe.idleMotionIntensity ?? 1.0, 0, 2.0);
     const speakScale = clamp(pe.speakingIntensity ?? 1.15, 0, 2.0);
+    const listenGlowGain = clamp(pe.listeningGlowIntensity ?? 1.15, 0, 2.0);
     const shapeAnimEnabled = pe.shapeSpecificAnimation !== false;
+
+    const vs = st.voiceSessionState;
+    const op = st.operationalState;
     const isSpeakingNow =
       speechSample.motion.speaking ||
-      st.voiceSessionState === 'speaking' ||
-      st.operationalState === 'speaking';
+      vs === 'speaking' ||
+      op === 'speaking';
+    const isListeningNow =
+      !isSpeakingNow && (vs === 'listening' || vs === 'wake_detected' || op === 'listening' || op === 'audio_received');
+    const isThinkingNow =
+      !isSpeakingNow && !isListeningNow && (vs === 'processing' || op === 'thinking');
+    const isSleepNow = !isSpeakingNow && !isListeningNow && !isThinkingNow && op === 'sleep';
+
+    // Smooth expression weight transitions (never snap harshly between states)
+    const stateLerp = Math.min(1, dtSec * 4.8);
+    this.listeningLevel += ((isListeningNow ? 1 : 0) - this.listeningLevel) * stateLerp;
+    this.thinkingLevel += ((isThinkingNow ? 1 : 0) - this.thinkingLevel) * stateLerp;
+    this.speakingLevel += ((isSpeakingNow ? 1 : 0) - this.speakingLevel) * stateLerp;
+    this.sleepLevel += ((isSleepNow ? 1 : 0) - this.sleepLevel) * Math.min(1, dtSec * 2.4);
+
+    // Real live mic energy during listening (strictly mic source, zero fake values)
+    const liveMicLevel = isListeningNow && liveAudio.source === 'mic' ? clamp(liveAudio.intensity, 0, 1) : 0;
+
+    // When speaking via browser speechSynthesis (no Web Audio AnalyserNode stream),
+    // drive a smooth deterministic syllable-cadence envelope so the sphere & ground
+    // visibly pulse like JARVIS instead of sitting motionless.
+    const hasRealOutputAudio = speechSample.effectiveEnergy > 0.05;
+    const t = sim.time;
+    const cadenceWave =
+      this.speakingLevel > 0.02 && !hasRealOutputAudio
+        ? this.speakingLevel *
+          (0.32 +
+            0.22 * Math.sin(t * 7.8) * Math.sin(t * 2.1 + 0.6) +
+            0.14 * Math.sin(t * 13.4 + 1.1))
+        : 0;
+    const outEnergy = hasRealOutputAudio ? speechSample.effectiveEnergy : clamp(cadenceWave, 0, 0.85);
+    const outBass = hasRealOutputAudio
+      ? speechSample.effectiveBass
+      : clamp(cadenceWave * 0.85 + this.speakingLevel * 0.08 * Math.sin(t * 4.2), 0, 0.85);
+    const outMid = hasRealOutputAudio
+      ? speechSample.effectiveMid
+      : clamp(cadenceWave * 1.1, 0, 0.9);
+    const outHigh = hasRealOutputAudio
+      ? speechSample.effectiveHigh
+      : clamp(cadenceWave * 0.65 + this.speakingLevel * 0.1 * Math.abs(Math.sin(t * 17.5)), 0, 0.8);
+
     const effectiveShapeMotion = shapeAnimEnabled
       ? isSpeakingNow
         ? Math.max(0.4, speakScale)
@@ -749,6 +845,9 @@ export class AtomicParticleEngine {
     this.pointerVel.multiplyScalar(Math.exp(-dtSec * 6.5));
     if (!this.pointerInside && !this.isDragging) {
       this.pointerActive = Math.max(0, this.pointerActive - dtSec * 2.2);
+      this.groundPointerActive = Math.max(0, this.groundPointerActive - dtSec * 1.4);
+    } else {
+      this.groundPointerActive = Math.max(0, this.groundPointerActive - dtSec * 0.45);
     }
 
     if (this.material) {
@@ -766,10 +865,10 @@ export class AtomicParticleEngine {
       u.uEnergyLevel.value = sim.energyLevel;
       u.uPulseStrength.value = sim.pulseStrength;
       u.uMorphAmount.value = this.morphAmount;
-      u.uAudioEnergy.value = speechSample.effectiveEnergy * speakScale;
-      u.uAudioBass.value = speechSample.effectiveBass * speakScale;
-      u.uAudioMid.value = speechSample.effectiveMid * speakScale;
-      u.uAudioHigh.value = speechSample.effectiveHigh * speakScale;
+      u.uAudioEnergy.value = outEnergy * speakScale;
+      u.uAudioBass.value = outBass * speakScale;
+      u.uAudioMid.value = outMid * speakScale;
+      u.uAudioHigh.value = outHigh * speakScale;
       u.uIridescence.value = idOut.alchemy.iridescence;
       u.uWaveColourShift.value = idOut.alchemy.waveColourShift;
       u.uBrightness.value = sim.brightness;
@@ -827,7 +926,50 @@ export class AtomicParticleEngine {
         idOut.alchemy.highlightRgb.g,
         idOut.alchemy.highlightRgb.b,
       );
+      u.uListeningGlow.value = this.listeningLevel;
+      u.uMicLevel.value = liveMicLevel;
+      u.uThinkingLevel.value = this.thinkingLevel;
+      u.uSpeakingLevel.value = this.speakingLevel;
+      u.uSleepLevel.value = this.sleepLevel;
+      u.uListeningGlowGain.value = listenGlowGain;
       this.calibratePointSizing(this.material, this.currentParticleCount);
+    }
+
+    // 7b. Sync GPU-rendered perspective particle ground beneath VISION
+    if (this.groundPoints && this.groundMaterial) {
+      const groundEnabled = pe.particleGroundEnabled !== false;
+      this.groundPoints.visible = groundEnabled;
+      if (groundEnabled) {
+        const groundAnim = pe.particleGroundAnimation !== false;
+        if (groundAnim) {
+          this.groundTime += dtSec * (pe.animationSpeed ?? 1.0);
+        }
+        const gu = this.groundMaterial.uniforms;
+        const [gs0, gs1, gs2] = idOut.alchemy.stopRgb;
+        gu.uTime.value = this.groundTime;
+        gu.uIntensity.value = clamp(pe.particleGroundIntensity ?? 1.0, 0, 2.0);
+        gu.uAnimate.value = groundAnim ? 1.0 : 0.0;
+        gu.uAudioEnergy.value = outEnergy * speakScale;
+        gu.uAudioBass.value = outBass * speakScale;
+        gu.uAudioMid.value = outMid * speakScale;
+        gu.uListeningGlow.value = this.listeningLevel * listenGlowGain;
+        gu.uMicLevel.value = liveMicLevel;
+        gu.uThinkingLevel.value = this.thinkingLevel;
+        gu.uSpeakingLevel.value = this.speakingLevel;
+        gu.uSleepLevel.value = this.sleepLevel;
+        gu.uPointerGround.value.copy(this.groundHitWorld);
+        gu.uPointerActive.value = this.groundPointerActive;
+        gu.uPulseProgress.value = this.clickPulseProgress;
+        gu.uPulseStrength.value = this.clickPulseStrength;
+        gu.uStop0.value.setRGB(gs0.r, gs0.g, gs0.b);
+        gu.uStop1.value.setRGB(gs1.r, gs1.g, gs1.b);
+        gu.uStop2.value.setRGB(gs2.r, gs2.g, gs2.b);
+        gu.uHighlight.value.setRGB(
+          idOut.alchemy.highlightRgb.r,
+          idOut.alchemy.highlightRgb.g,
+          idOut.alchemy.highlightRgb.b,
+        );
+      }
     }
 
     // 8. Sync orbital rings to live Colour Alchemy
@@ -935,6 +1077,8 @@ export class AtomicParticleEngine {
         configuredTarget: diag.configuredTarget,
         allocatedParticles: diag.allocatedParticles,
         renderedParticles: diag.renderedParticles,
+        groundParticles:
+          st.particleEngine.particleGroundEnabled !== false ? this.groundParticleCount : 0,
         frameTimeMs: diag.frameTimeMs,
         qualityLevel: diag.qualityLevel,
         estimatedGpuMemoryBytes: diag.estimatedGpuMemoryBytes,
@@ -1290,6 +1434,9 @@ export class AtomicParticleEngine {
 
     this.geometry?.dispose();
     this.material?.dispose();
+    this.groundGeometry?.dispose();
+    this.groundMaterial?.dispose();
+    this.groundPoints = null;
     for (const r of this.orbitalRings) {
       r.mesh.geometry.dispose();
       r.mat.dispose();

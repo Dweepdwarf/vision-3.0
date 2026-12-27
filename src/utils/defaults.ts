@@ -46,6 +46,10 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     momentum: 0.9,
     idleMotionIntensity: 1.0,
     speakingIntensity: 1.15,
+    listeningGlowIntensity: 1.15,
+    particleGroundEnabled: true,
+    particleGroundIntensity: 1.0,
+    particleGroundAnimation: true,
     shapeSpecificAnimation: true,
   },
   emotion: {
@@ -58,24 +62,26 @@ export const DEFAULT_SETTINGS: VisionSettings = {
   voice: {
     microphoneId: 'default',
     sensitivity: 0.65,
-    mode: 'push_to_talk',
-    operatingMode: 'push_to_talk',
+    mode: 'continuous',
+    operatingMode: 'continuous',
     inactivityTimeoutSec: 30,
     ackPhrase: 'Yes?',
     localAckEnabled: true,
     minimizeToTray: false,
     language: 'en-US',
-    autoSpeak: false,
+    autoSpeak: true,
     wakeWordEnabled: false,
     wakePhrase: 'VISION',
     autoListenAfterResponse: true,
     silenceTimeoutMs: 1800,
     voiceAcknowledgement: true,
+    defaultVoiceMigrationVersion: 1,
     noiseSuppression: true,
     echoCancellation: true,
     autoGainControl: true,
     interruptOnSpeech: true,
     muted: false,
+    outputVolume: 1.0,
     audioAnimation: {
       enabled: true,
       micReactive: true,
@@ -121,8 +127,8 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     fallbackProvider: null,
     primary: {
       provider: 'openrouter',
-      modelId: 'anthropic/claude-3.5-sonnet',
-      modelName: 'Claude 3.5 Sonnet',
+      modelId: 'nvidia/nemotron-3.5-super-vl:free',
+      modelName: 'NVIDIA: Nemotron 3.5 Super VL (free)',
       selectedAt: '2026-12-26T00:00:00.000Z',
     },
     shortcuts: [
@@ -131,8 +137,8 @@ export const DEFAULT_SETTINGS: VisionSettings = {
         slotIndex: 0,
         enabled: true,
         provider: 'openrouter',
-        modelId: 'anthropic/claude-3.5-sonnet',
-        modelName: 'Claude 3.5 Sonnet',
+        modelId: 'nvidia/nemotron-3.5-super-vl:free',
+        modelName: 'NVIDIA: Nemotron 3.5 Super VL (free)',
         displayName: 'Primary',
         icon: 'sparkles',
       },
@@ -201,10 +207,11 @@ export const DEFAULT_SETTINGS: VisionSettings = {
       model: 'meta/llama-3.3-70b-instruct',
     },
     openrouter: {
-      model: 'anthropic/claude-3.5-sonnet',
+      model: 'nvidia/nemotron-3.5-super-vl:free',
       researchModel: 'perplexity/sonar-pro',
       summaryModel: 'openai/gpt-4o-mini',
     },
+    defaultModelMigrationVersion: 1,
   },
   browser: {
     searchEngine: 'google',
@@ -288,6 +295,7 @@ export const NVIDIA_DEFAULT_MODELS = [
 ];
 
 export const OPENROUTER_DEFAULT_MODELS = [
+  'nvidia/nemotron-3.5-super-vl:free',
   'anthropic/claude-3.5-sonnet',
   'openai/gpt-4o',
   'openai/gpt-4o-mini',

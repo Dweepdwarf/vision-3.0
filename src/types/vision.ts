@@ -110,6 +110,10 @@ export interface ParticleEngineSettings {
   // Speech & shape animation
   idleMotionIntensity?: number; // 0.0 - 2.0
   speakingIntensity?: number; // 0.0 - 2.0
+  listeningGlowIntensity?: number; // 0.0 - 2.0
+  particleGroundEnabled?: boolean;
+  particleGroundIntensity?: number; // 0.0 - 2.0
+  particleGroundAnimation?: boolean;
   shapeSpecificAnimation?: boolean;
 }
 
@@ -277,6 +281,9 @@ export interface VoiceSettings {
   autoGainControl: boolean;
   interruptOnSpeech: boolean;
   muted: boolean;
+  outputVolume?: number; // 0.0 - 1.0
+  browserVoiceURI?: string;
+  defaultVoiceMigrationVersion?: number;
   audioAnimation: AudioAnimationSettings;
   captions: CaptionSettings;
   reliability: VoiceReliabilitySettings;
@@ -479,6 +486,7 @@ export interface AIProviderSettings {
     researchModel: string;
     summaryModel: string;
   };
+  defaultModelMigrationVersion?: number;
 }
 
 export interface GeneralSettings {
@@ -947,6 +955,7 @@ export interface EngineTelemetry {
   configuredTarget?: number;
   allocatedParticles?: number;
   renderedParticles?: number;
+  groundParticles?: number;
   frameTimeMs?: number;
   qualityLevel?: ParticleQualityPreset;
   estimatedGpuMemoryBytes?: number;

@@ -12,10 +12,12 @@ export type VoiceFSMState =
   | 'speech_detected'
   | 'transcribing'
   | 'understanding'
+  | 'thinking'
   | 'executing_task'
   | 'generating_response'
   | 'speaking'
   | 'interrupted'
+  | 'returning_to_listening'
   | 'returning_to_standby'
   | 'error';
 

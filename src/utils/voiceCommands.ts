@@ -5,6 +5,7 @@
  */
 
 export type VoiceControlAction =
+  | { type: 'enter_standby'; reason: 'sleep' | 'standby' | 'stop_listening' | 'end_conversation' | 'thats_all' }
   | { type: 'stop_speaking' }
   | { type: 'mute' }
   | { type: 'unmute' }
@@ -57,12 +58,108 @@ export function matchWakePhrase(
 }
 
 /**
+ * Intent-based detector for explicit commands that end continuous conversation
+ * and transition VISION to standby. Strictly rejects informational questions or
+ * sentences that merely mention "sleep" or "standby" (e.g. "Why do humans need
+ * sleep?", "Tell me about standby power", "How much sleep should I get?").
+ */
+export function parseStandbyIntent(
+  input: string,
+): { matched: boolean; reason?: 'sleep' | 'standby' | 'stop_listening' | 'end_conversation' | 'thats_all' } {
+  const raw = input.trim();
+  if (!raw) return { matched: false };
+
+  // Reject genuine questions immediately
+  if (raw.includes('?')) {
+    const politeQuestion = /^(?:can|could|would|will) you (?:please )?(?:go to (?:sleep|standby)|enter standby|stop listening|end (?:the |this )?conversation)\b/i;
+    if (!politeQuestion.test(raw)) return { matched: false };
+  }
+
+  // Strip optional leading polite prefix or trailing polite/vocative suffix
+  const norm = normalizeSpeechText(raw)
+    .replace(/['’]/g, '')
+    .replace(/^(?:please |ok |okay |hey |alright |all right |vision |now |just |you can |can you |could you |would you |i want you to )+/i, '')
+    .replace(/(?: please| now| right now| for now| thanks| thank you| vision| buddy| mate)+$/i, '')
+    .trim();
+
+  if (!norm) return { matched: false };
+
+  // Reject informational / conversational phrases containing sleep/standby/stop
+  if (
+    /^(?:why|what|what's|how|when|where|who|which|tell me|explain|describe|define|is |are |does |do |did |should |meaning of|about |facts about)\b/.test(
+      norm,
+    ) ||
+    /\b(?:humans|people|babies|cats|dogs|animals|adults|kids|children|need sleep|lack of sleep|sleep deprivation|sleep cycle|sleep schedule|sleep quality|sleep mode on windows|standby mode on|standby power|standby generator|standby flight|standby ticket|standby list|benefits of sleep)\b/.test(
+      norm,
+    )
+  ) {
+    return { matched: false };
+  }
+
+  // Guard against overly long utterances that are unlikely to be pure standby commands
+  const wordCount = norm.split(' ').filter(Boolean).length;
+  if (wordCount > 7) return { matched: false };
+
+  // Explicit sleep commands (English + Hinglish)
+  if (
+    /^(?:go to sleep|sleep|sleep mode|enter sleep(?: mode)?|go back to sleep|take a nap|rest now|good ?night|so jao|ab so jao)$/.test(
+      norm,
+    )
+  ) {
+    return { matched: true, reason: 'sleep' };
+  }
+
+  // Explicit standby commands
+  if (
+    /^(?:go to standby|enter standby(?: mode)?|standby(?: mode)?|stand by|switch to standby|return to standby|back to standby|pause conversation|pause listening)$/.test(
+      norm,
+    )
+  ) {
+    return { matched: true, reason: 'standby' };
+  }
+
+  // Explicit stop-listening commands
+  if (
+    /^(?:stop listening|quit listening|done listening|no more listening|turn off listening|stop voice(?: mode)?|exit voice(?: mode)?|sunna band karo)$/.test(
+      norm,
+    )
+  ) {
+    return { matched: true, reason: 'stop_listening' };
+  }
+
+  // Explicit end-conversation commands
+  if (
+    /^(?:end(?: the| this| our)? (?:conversation|chat|session|voice session|voice chat)|finish(?: the| this| our)? conversation|close(?: the| this)? voice(?: session| chat)?|we ?re done|we are done|i ?m done|i am done|bye(?: vision)?|goodbye|bas karo|bas)$/.test(
+      norm,
+    )
+  ) {
+    return { matched: true, reason: 'end_conversation' };
+  }
+
+  // Explicit closing phrases
+  if (
+    /^(?:that ?s all|that is all|that ?ll be all|that will be all|nothing else|that ?s it|all done|that covers it)$/.test(
+      norm,
+    )
+  ) {
+    return { matched: true, reason: 'thats_all' };
+  }
+
+  return { matched: false };
+}
+
+/**
  * Parses high-confidence direct voice controls so core browser/voice actions
  * respond instantaneously while general questions flow through the active AI model.
  */
 export function parseVoiceControlAction(input: string): VoiceControlAction {
   const norm = normalizeSpeechText(input);
   if (!norm) return { type: 'none' };
+
+  const standby = parseStandbyIntent(input);
+  if (standby.matched && standby.reason) {
+    return { type: 'enter_standby', reason: standby.reason };
+  }
 
   if (
     /^(?:stop(?: speaking| talking| audio| voice| reading)?|be quiet|quiet|silence|cancel speech|shut up|pause speech)$/.test(
@@ -243,11 +340,26 @@ export function smoothBand(current: number, target: number, dtSec: number, attac
 }
 
 /**
+ * Strips hidden reasoning/analysis blocks (e.g. `<think>...</think>`) from
+ * streaming or complete AI output so internal reasoning is never spoken aloud.
+ */
+export function stripReasoningBlocks(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .replace(/<reasoning>[\s\S]*$/gi, '')
+    .replace(/<analysis>[\s\S]*?<\/analysis>/gi, '')
+    .replace(/<analysis>[\s\S]*$/gi, '')
+    .replace(/\[internal reasoning\][\s\S]*?\[\/internal reasoning\]/gi, '');
+}
+
+/**
  * Extracts a concise, safe spoken summary from markdown AI output so ElevenLabs
- * speaks natural prose rather than raw URLs or code fences.
+ * speaks natural prose rather than internal reasoning, raw URLs, or code fences.
  */
 export function prepareTextForSpeech(raw: string, maxChars = 750): string {
-  const cleaned = raw
+  const cleaned = stripReasoningBlocks(raw)
     .replace(/\[\[VISION_EXPRESSION:[\s\S]*?\]\]/g, '')
     .replace(/\[\[VISION_EXPRESSION:[\s\S]*$/g, '')
     .replace(/\[\[VISION_MORPH:[\s\S]*?\]\]/g, '')
