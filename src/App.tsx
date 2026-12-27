@@ -3428,8 +3428,9 @@ export default function App() {
     await startVoiceSession();
   }, [enterStandbyMode, isListening, settings.voice.autoListenAfterResponse, settings.voice.mode, startVoiceSession]);
 
-  // Local wake-word detection loop (default: "VISION").
-  // Uses local transcript matching + LocalWakeWordEngine — ZERO cloud audio upload during standby.
+  // Wake-phrase matching loop (default: "VISION").
+  // Phrase matching is local, but Web Speech recognition may use browser/vendor
+  // services; do not represent this path as guaranteed offline or zero-upload.
   useEffect(() => {
     const operatingMode =
       settings.voice.operatingMode ??
@@ -3464,7 +3465,7 @@ export default function App() {
 
     if (!SpeechRecognitionCtor) {
       setMicPermissionState('unavailable');
-      setVoiceError('Wake-word listener requires local SpeechRecognition support.');
+      setVoiceError('Wake-phrase listening requires browser speech recognition. Audio may be processed by your browser's speech service; offline operation is not guaranteed.');
       return;
     }
 
@@ -3495,7 +3496,7 @@ export default function App() {
         setVoiceSessionState('wake_detected');
         setOperationalState('audio_received');
         setMicPermissionState('granted');
-        // Immediate local acknowledgement ("Yes?") with zero cloud AI call
+        // Immediate local acknowledgement ("Yes?") without an AI chat request
         speakLocalAck();
         if (match.remainder.length >= 3) {
           window.setTimeout(() => executeVoiceUtterance(match.remainder), 140);
