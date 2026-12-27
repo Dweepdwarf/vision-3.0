@@ -119,6 +119,107 @@ export interface EmotionSettings {
 
 export type VoiceMode = 'push_to_talk' | 'continuous';
 export type VoiceLanguage = 'en-US' | 'hi-IN' | 'en-IN';
+export type VoiceSessionState =
+  | 'idle'
+  | 'wake_detected'
+  | 'listening'
+  | 'processing'
+  | 'speaking'
+  | 'interrupted'
+  | 'error';
+
+export type SpeechLifecycleState =
+  | 'idle'
+  | 'request_pending'
+  | 'receiving_ai'
+  | 'generating_speech'
+  | 'playing_speech'
+  | 'intentionally_interrupted'
+  | 'failed'
+  | 'completed';
+
+export type CaptionMode = 'compact' | 'expanded' | 'hidden';
+export type CaptionPosition = 'below_sphere' | 'above_sphere' | 'center_lower';
+export type CaptionSize = 'sm' | 'md' | 'lg';
+
+export interface CaptionSettings {
+  enabled: boolean;
+  mode: CaptionMode;
+  position: CaptionPosition;
+  textSize: CaptionSize;
+  durationMs: number; // 2000 - 15000 fade-out delay after completion
+  showUserSpeech: boolean;
+  showAssistantSpeech: boolean;
+  syncWithPlayback: boolean;
+}
+
+export interface VoiceReliabilitySettings {
+  autoRetry: boolean;
+  speechTimeoutMs: number; // 10000 - 60000
+  interruptionSensitivity: number; // 0.1 - 1.0
+  silenceDetection: boolean;
+  sessionRecovery: boolean;
+}
+
+export interface LiveCaptionState {
+  id: string;
+  kind:
+    | 'none'
+    | 'listening'
+    | 'user_transcript'
+    | 'processing'
+    | 'assistant_response'
+    | 'speaking'
+    | 'interrupted'
+    | 'error';
+  text: string;
+  progress: number; // 0..1 playback progress for synchronized caption reveal
+  visible: boolean;
+  retryable?: boolean;
+  timestamp: number;
+}
+
+export interface ElevenLabsVoiceEntry {
+  voiceId: string;
+  name: string;
+  description?: string;
+  category?: string;
+  language?: string;
+  accent?: string;
+  gender?: string;
+  age?: string;
+  useCase?: string;
+  descriptive?: string;
+  previewUrl?: string;
+  labels?: Record<string, string>;
+  source: 'account' | 'shared';
+  supportsStyle: boolean;
+  supportsSpeakerBoost: boolean;
+}
+
+export interface AudioMetricsFrame {
+  rms: number; // 0..1 normalized real RMS volume
+  peak: number; // 0..1 peak sample amplitude
+  low: number; // 0..1 bass/fundamental band energy
+  mid: number; // 0..1 vocal/midrange band energy
+  high: number; // 0..1 sibilance/treble band energy
+  intensity: number; // 0..1 smoothed combined energy
+  voiceActive: boolean; // real VAD gate output
+  speechOnset: boolean; // rising edge onset flag for barge-in/pulse
+  silenceMs: number; // elapsed silence duration in ms
+  source: 'none' | 'mic' | 'output';
+}
+
+export interface AudioAnimationSettings {
+  enabled: boolean;
+  micReactive: boolean;
+  speakerReactive: boolean;
+  sensitivity: number; // 0.3 - 2.2
+  particleIntensity: number; // 0.0 - 2.0
+  waveIntensity: number; // 0.0 - 2.0
+  frequencyBandIntensity: number; // 0.0 - 2.0
+  idleIntensity: number; // 0.2 - 1.8
+}
 
 export interface ElevenLabsSettings {
   voiceId: string;
@@ -128,20 +229,41 @@ export interface ElevenLabsSettings {
   similarityBoost: number;
   style: number;
   speed: number;
+  speakerBoost: boolean;
   outputFormat: string;
+  favouriteVoiceIds: string[];
 }
 
 export interface VoiceSettings {
   microphoneId: string;
-  sensitivity: number;
+  sensitivity: number; // 0.1 - 1.0 input VAD / reactivity sensitivity
   mode: VoiceMode;
   language: VoiceLanguage;
   autoSpeak: boolean;
+  wakeWordEnabled: boolean;
+  wakePhrase: string;
+  autoListenAfterResponse: boolean;
+  silenceTimeoutMs: number; // 800 - 6000
+  voiceAcknowledgement: boolean;
+  noiseSuppression: boolean;
+  echoCancellation: boolean;
+  autoGainControl: boolean;
+  interruptOnSpeech: boolean;
+  muted: boolean;
+  audioAnimation: AudioAnimationSettings;
+  captions: CaptionSettings;
+  reliability: VoiceReliabilitySettings;
   elevenLabs: ElevenLabsSettings;
 }
 
 export type AIProviderId = 'nvidia' | 'openrouter';
-export type SecretProviderId = 'nvidia' | 'openrouter' | 'elevenlabs' | 'neon';
+export type SecretProviderId =
+  | 'nvidia'
+  | 'openrouter'
+  | 'elevenlabs'
+  | 'neon'
+  | 'serper'
+  | 'brave_search';
 export type ConnectionStatus = 'not_configured' | 'configured' | 'verified' | 'failed';
 
 export interface ProviderSecretMeta {
@@ -156,9 +278,171 @@ export interface ProviderSecretMeta {
   source: 'vault' | 'env' | 'none';
 }
 
+export type ModelCategoryId =
+  | 'general'
+  | 'reasoning'
+  | 'coding'
+  | 'math'
+  | 'research'
+  | 'writing'
+  | 'fast'
+  | 'free'
+  | 'vision'
+  | 'multimodal'
+  | 'long_context'
+  | 'tool_calling'
+  | 'json_mode'
+  | 'low_cost'
+  | 'open_weights'
+  | 'enterprise';
+
+export interface ModelPricing {
+  promptPerMillion?: number;
+  completionPerMillion?: number;
+  imagePerUnit?: number;
+  isFree: boolean;
+  currency: 'USD';
+}
+
+export interface ModelCapabilities {
+  streaming: boolean;
+  toolCalling: boolean;
+  reasoning: boolean;
+  vision: boolean;
+  multimodal: boolean;
+  jsonMode: boolean;
+}
+
+export interface ModelMetadata {
+  id: string;
+  name: string;
+  provider: AIProviderId;
+  vendor: string;
+  description?: string;
+  contextLength?: number;
+  maxOutputTokens?: number;
+  pricing?: ModelPricing;
+  inputModalities: string[];
+  outputModalities: string[];
+  supportedParameters: string[];
+  capabilities: ModelCapabilities;
+  categories: ModelCategoryId[];
+  available: boolean;
+  source: 'api' | 'reference';
+  rawStatus?: string;
+  notes?: string;
+}
+
+export interface ModelCatalogResponse {
+  provider: AIProviderId;
+  models: ModelMetadata[];
+  fetchedAt: string;
+  totalCount: number;
+  source: 'api' | 'reference';
+  configured: boolean;
+  error?: string;
+}
+
+export interface PrimaryAIConfig {
+  provider: AIProviderId;
+  modelId: string;
+  modelName: string;
+  selectedAt: string;
+}
+
+export type ShortcutIconId =
+  | 'sparkles'
+  | 'brain'
+  | 'code'
+  | 'zap'
+  | 'globe'
+  | 'cpu'
+  | 'flask'
+  | 'shield'
+  | 'flame'
+  | 'layers';
+
+export interface HomeShortcutSlot {
+  id: string;
+  slotIndex: number;
+  enabled: boolean;
+  provider: AIProviderId;
+  modelId: string;
+  modelName: string;
+  displayName: string;
+  icon: ShortcutIconId;
+}
+
+export interface FallbackTarget {
+  provider: AIProviderId;
+  modelId: string;
+  modelName: string;
+}
+
+export interface FallbackConfig {
+  enabled: boolean;
+  first: FallbackTarget | null;
+  second: FallbackTarget | null;
+  onUnavailable: boolean;
+  onRateLimit: boolean;
+  onServerError: boolean;
+}
+
+export interface AdvancedAIParams {
+  temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  stream: boolean;
+}
+
+export interface RecentModelEntry {
+  provider: AIProviderId;
+  modelId: string;
+  modelName: string;
+  usedAt: string;
+}
+
+export interface AIUsageEntry {
+  id: string;
+  timestamp: string;
+  provider: AIProviderId;
+  modelId: string;
+  modelName?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  estimatedCostUsd?: number;
+  latencyMs?: number;
+  status: 'ok' | 'error' | 'cancelled';
+  fallbackUsed?: boolean;
+  conversationId?: string;
+  errorCode?: string;
+}
+
+export type AIControlSection =
+  | 'providers'
+  | 'primary'
+  | 'openrouter'
+  | 'nvidia'
+  | 'shortcuts'
+  | 'compare'
+  | 'favourites'
+  | 'fallback'
+  | 'usage'
+  | 'parameters';
+
 export interface AIProviderSettings {
   defaultProvider: AIProviderId;
   fallbackProvider: AIProviderId | null;
+  primary: PrimaryAIConfig;
+  shortcuts: HomeShortcutSlot[];
+  fallback: FallbackConfig;
+  params: AdvancedAIParams;
+  favourites: string[]; // keyed as `${provider}::${modelId}`
+  notes: Record<string, string>; // keyed as `${provider}::${modelId}`
+  recents: RecentModelEntry[];
+  comparisonIds: string[]; // keyed as `${provider}::${modelId}`
   nvidia: {
     baseUrl: string;
     model: string;
@@ -195,6 +479,131 @@ export interface VisionSettings {
   voice: VoiceSettings;
   ai: AIProviderSettings;
   browser: BrowserSettings;
+  identity?: IdentityPreference;
+}
+
+export type SearchVertical = 'all' | 'images' | 'news' | 'videos' | 'maps';
+
+export type SearchBackendId = 'serper' | 'brave_search' | 'duckduckgo_wiki';
+
+export interface SearchSourceItem {
+  id: number;
+  title: string;
+  url: string;
+  snippet: string;
+  publishedDate?: string;
+  sourceName?: string;
+  imageUrl?: string;
+  thumbnailUrl?: string;
+  accessible?: boolean;
+  accessError?: string;
+  address?: string;
+  rating?: number;
+  duration?: string;
+}
+
+export interface BrowserSearchPayload {
+  query: string;
+  vertical: SearchVertical;
+  canonicalGoogleUrl: string;
+  searchProvider: SearchBackendId;
+  providerLabel: string;
+  results: SearchSourceItem[];
+  note?: string;
+  error?: string;
+}
+
+export interface AISearchResult {
+  query: string;
+  vertical: SearchVertical;
+  searchProvider: SearchBackendId;
+  providerLabel: string;
+  answer: string;
+  keyFindings: string[];
+  sources: SearchSourceItem[];
+  importantDates: string[];
+  disagreements: string[];
+  uncertainPoints: string[];
+  relatedQuestions: string[];
+  aiProvider: AIProviderId;
+  aiModel: string;
+  generatedAt: string;
+  note?: string;
+}
+
+export type PageAskAction =
+  | 'summarize'
+  | 'simplify'
+  | 'facts'
+  | 'arguments'
+  | 'statistics'
+  | 'compare'
+  | 'credibility'
+  | 'paragraph'
+  | 'custom';
+
+export interface PageAskResult {
+  action: PageAskAction;
+  question: string;
+  url: string;
+  title: string;
+  accessible: boolean;
+  limitationReason?: string;
+  answer: string;
+  keyPoints: string[];
+  aiProvider?: AIProviderId;
+  aiModel?: string;
+  generatedAt: string;
+}
+
+export interface DeepResearchSubtopic {
+  id: string;
+  title: string;
+  query: string;
+  status: 'pending' | 'searching' | 'reading' | 'done' | 'error';
+  sourceCount: number;
+}
+
+export interface DeepResearchReport {
+  objective: string;
+  summary: string;
+  subtopics: Array<{
+    title: string;
+    findings: string;
+    sourceIds: number[];
+  }>;
+  keyFindings: string[];
+  contradictions: string[];
+  missingEvidence: string[];
+  importantDates: string[];
+  relatedQuestions: string[];
+  sources: SearchSourceItem[];
+  searchProvider: SearchBackendId;
+  providerLabel: string;
+  aiProvider: AIProviderId;
+  aiModel: string;
+  generatedAt: string;
+}
+
+export interface DeepResearchProgressState {
+  status: 'idle' | 'planning' | 'searching' | 'reading' | 'synthesizing' | 'done' | 'cancelled' | 'error';
+  objective: string;
+  phaseMessage: string;
+  subtopics: DeepResearchSubtopic[];
+  sourcesCollected: SearchSourceItem[];
+  report: DeepResearchReport | null;
+  error: string | null;
+}
+
+export interface ResearchSessionContext {
+  activeTabId: string;
+  activeUrl: string;
+  activeTitle: string;
+  currentSearchQuery: string;
+  currentSearchVertical: SearchVertical;
+  lastAISearchSummary?: string;
+  lastSources: Array<{ id: number; title: string; url: string; publishedDate?: string; snippet?: string }>;
+  visitedPages: Array<{ title: string; url: string; excerpt?: string; visitedAt: string }>;
 }
 
 export type WorkspaceMode = 'browse' | 'search' | 'research' | 'assist';
@@ -214,6 +623,7 @@ export interface ChatMessage {
   createdAt: string;
   provider?: AIProviderId;
   model?: string;
+  modelName?: string;
   userEmotion?: EmotionId;
   visionEmotion?: EmotionId;
   attachments?: ChatAttachment[];
@@ -223,6 +633,16 @@ export interface ChatMessage {
     completionTokens?: number;
     totalTokens?: number;
   };
+  estimatedCostUsd?: number;
+  latencyMs?: number;
+  fallbackFrom?: {
+    provider: AIProviderId;
+    model: string;
+    reason: string;
+  };
+  cancelled?: boolean;
+  retryable?: boolean;
+  errorCode?: string;
   error?: boolean;
 }
 
@@ -232,6 +652,9 @@ export interface Conversation {
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
+  provider?: AIProviderId;
+  model?: string;
+  modelName?: string;
   messages: ChatMessage[];
 }
 
@@ -298,6 +721,175 @@ export type SettingsCategory =
   | 'browser'
   | 'about';
 
+export type PhysicalShapeId =
+  | 'atomic_core'
+  | 'expanded'
+  | 'condensed'
+  | 'vortex'
+  | 'radiant'
+  | 'exploratory'
+  | 'dispersed'
+  | 'reconstruction';
+
+export type ColourProfileId =
+  | 'violet_blue'
+  | 'purple'
+  | 'blue'
+  | 'cyan'
+  | 'crimson'
+  | 'amber'
+  | 'emerald'
+  | 'ice_white'
+  | 'violet_plasma'
+  | 'custom';
+
+export type CognitiveActivityId =
+  | 'idle'
+  | 'listening'
+  | 'analyzing'
+  | 'reasoning'
+  | 'exploring'
+  | 'creating'
+  | 'speaking'
+  | 'recovering'
+  | 'resting';
+
+export type ExpressionSource = 'default' | 'user' | 'ai' | 'emotion' | 'cognitive' | 'system';
+
+export interface EmotionWeight {
+  id: EmotionId;
+  weight: number; // 0..1
+}
+
+export interface PhysicalExpressionIntent {
+  shape?: PhysicalShapeId;
+  primaryColor?: string;
+  secondaryColor?: string;
+  colorProfile?: ColourProfileId;
+  energyIntensity?: number; // 0.25..2.0
+  particleDensity?: number; // 0.4..1.4
+  orbitalSpeed?: number; // 0.15..2.4
+  orbitalTiltVariance?: number; // 0.0..1.5
+  waveIntensity?: number; // 0.1..2.0
+  waveSpeed?: number; // 0.2..2.2
+  dispersion?: number; // 0.0..1.0
+  reconstruction?: number; // 0.2..2.4
+  movementIntensity?: number; // 0.2..2.2
+  physicalStability?: number; // 0.1..1.0
+  brightness?: number; // 0.35..1.85
+  glow?: number; // 0.25..1.9
+  transitionDuration?: number; // seconds, 0.25..8.0
+  durationMs?: number; // temporary expression hold time before gracefully returning
+  reason?: string;
+  persistent?: boolean;
+}
+
+export interface PhysicalExpressionState {
+  activeShape: PhysicalShapeId;
+  shapeWeights: Record<PhysicalShapeId, number>;
+  colorProfile: ColourProfileId;
+  primaryColor: string;
+  secondaryColor: string;
+  palette: SpherePalette;
+  // Core 14 physical control parameters
+  particleDistribution: number; // 0.6..1.65 radial spread scale
+  particleDensity: number; // 0.4..1.4
+  orbitalConfig: number; // 0.0..1.5 tilt/eccentricity variation
+  orbitalSpeed: number; // 0.15..2.4
+  waveStructure: number; // 0.4..2.0 harmonic complexity
+  waveIntensity: number; // 0.1..2.0
+  waveSpeed: number; // 0.2..2.2
+  brightness: number; // 0.35..1.85
+  glowIntensity: number; // 0.25..1.9
+  particleVelocity: number; // 0.2..2.4
+  dispersion: number; // 0.0..1.0
+  reconstruction: number; // 0.2..2.4
+  movementIntensity: number; // 0.2..2.2
+  physicalStability: number; // 0.1..1.0
+  // Identity metadata
+  primaryEmotion: EmotionId;
+  secondaryEmotion: EmotionId | null;
+  emotionWeights: EmotionWeight[];
+  cognitiveActivity: CognitiveActivityId;
+  reason: string;
+  source: ExpressionSource;
+  transitioning: boolean;
+  transitionProgress: number; // 0..1
+  temporary: boolean;
+  expiresAt: number | null;
+}
+
+export interface IdentityPreference {
+  shape: PhysicalShapeId;
+  colorProfile: ColourProfileId;
+  primaryColor: string;
+  secondaryColor: string;
+  brightness: number;
+  glowIntensity: number;
+  orbitalSpeed: number;
+  waveIntensity: number;
+  particleDensity: number;
+}
+
+export interface PhysicalTransitionRecord {
+  id: string;
+  timestamp: string;
+  source: ExpressionSource;
+  fromShape: PhysicalShapeId;
+  toShape: PhysicalShapeId;
+  fromColorProfile: ColourProfileId;
+  toColorProfile: ColourProfileId;
+  primaryColor: string;
+  reason: string;
+  persistent: boolean;
+}
+
+export interface PhysicalMemorySnapshot {
+  current: {
+    shape: PhysicalShapeId;
+    colorProfile: ColourProfileId;
+    primaryColor: string;
+    secondaryColor: string;
+    reason: string;
+    source: ExpressionSource;
+    temporary: boolean;
+    expiresAt: number | null;
+  };
+  previous: {
+    shape: PhysicalShapeId;
+    colorProfile: ColourProfileId;
+    primaryColor: string;
+    secondaryColor: string;
+    reason: string;
+  } | null;
+  userPreference: IdentityPreference;
+  history: PhysicalTransitionRecord[];
+}
+
+export interface VisionIdentityContext {
+  currentShape: PhysicalShapeId;
+  currentShapeLabel: string;
+  primaryColor: string;
+  secondaryColor: string;
+  colorProfile: ColourProfileId;
+  colorProfileLabel: string;
+  primaryEmotion: EmotionId;
+  secondaryEmotion: EmotionId | null;
+  cognitiveActivity: CognitiveActivityId;
+  operationalState: OperationalState;
+  voiceSessionState: VoiceSessionState;
+  transitioning: boolean;
+  temporary: boolean;
+  lastChangeReason: string;
+  lastChangeSource: ExpressionSource;
+  lastChangeAt: string | null;
+  brightness: number;
+  energyLevel: number;
+  dispersion: number;
+  supportedShapes: PhysicalShapeId[];
+  supportedColorProfiles: ColourProfileId[];
+}
+
 export interface EngineTelemetry {
   activeParticles: number;
   targetCapacity: number;
@@ -306,4 +898,28 @@ export interface EngineTelemetry {
   isSoftwareGl: boolean;
   disintegrationAmount: number;
   zoomLevel: number;
+  activeShape?: PhysicalShapeId;
+  colorProfile?: ColourProfileId;
+  primaryColor?: string;
+  secondaryColor?: string;
+  transitionActive?: boolean;
+  morphShape?: string;
+  morphLabel?: string;
+  morphAmount?: number;
+  universeMetrics?: {
+    universeCapacity: number;
+    allocatedCapacity: number;
+    residentGpuParticles: number;
+    activeSimulatedParticles: number;
+    renderedThisFrame: number;
+    totalChunks: number;
+    residentChunks: number;
+    chunkSize: number;
+    estimatedGpuMemoryBytes: number;
+    backend: 'WebGPU' | 'WebGL2';
+    qualityTier: 'eco' | 'balanced' | 'high' | 'ultra' | 'adaptive';
+    fps: number;
+    lastTransformMs: number;
+  };
 }
+

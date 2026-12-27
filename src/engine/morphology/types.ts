@@ -1,0 +1,243 @@
+import type { EmotionId } from '../../types/vision';
+
+export type MorphShapeCategory =
+  | 'atomic'
+  | 'animal'
+  | 'object'
+  | 'nature'
+  | 'abstract'
+  | 'humanoid'
+  | 'custom';
+
+export type MorphShapeId =
+  | 'atomic_sphere'
+  | 'panda'
+  | 'tiger'
+  | 'wolf'
+  | 'eagle'
+  | 'butterfly'
+  | 'elephant'
+  | 'cat'
+  | 'dog'
+  | 'dragon'
+  | 'car'
+  | 'aircraft'
+  | 'clock'
+  | 'flower'
+  | 'building'
+  | 'spacecraft'
+  | 'tree'
+  | 'mountain'
+  | 'planet'
+  | 'galaxy'
+  | 'flame'
+  | 'torus'
+  | 'spiral'
+  | 'fractal'
+  | 'helix'
+  | 'cube'
+  | 'face'
+  | 'silhouette'
+  | 'custom';
+
+/**
+ * Numeric semantic part IDs passed directly to GPU vertex/fragment shaders
+ * so ears, eyes, mouth, wings, petals, spiral arms, and rings animate cleanly.
+ */
+export const PART_ID = {
+  body: 0,
+  head: 1,
+  ear_left: 2,
+  ear_right: 3,
+  eye_left: 4,
+  eye_right: 5,
+  eye_patch_left: 6,
+  eye_patch_right: 7,
+  nose: 8,
+  mouth: 9,
+  limb: 10,
+  tail: 11,
+  wing_left: 12,
+  wing_right: 13,
+  petal: 14,
+  ring: 15,
+  spiral_arm: 16,
+  halo: 17,
+  dark_marking: 18,
+  wheel: 19,
+  flame: 20,
+} as const;
+
+export type SemanticPartId = (typeof PART_ID)[keyof typeof PART_ID];
+
+export type MotionProfileId =
+  | 'atomic'
+  | 'panda'
+  | 'quadruped'
+  | 'butterfly'
+  | 'bird'
+  | 'dragon'
+  | 'planet'
+  | 'flower'
+  | 'galaxy'
+  | 'flame'
+  | 'vehicle'
+  | 'abstract'
+  | 'face';
+
+export interface ShapeDescriptor {
+  id: MorphShapeId;
+  label: string;
+  category: MorphShapeCategory;
+  motionProfile: MotionProfileId;
+  description: string;
+  hasAnatomicalColors: boolean;
+  hasFaceFeatures: boolean;
+  hasWings: boolean;
+  supportsExternalAssetFallback?: boolean;
+}
+
+export interface GeometryPrimitive {
+  kind:
+    | 'ellipsoid'
+    | 'sphere'
+    | 'capsule'
+    | 'cylinder'
+    | 'cone'
+    | 'torus'
+    | 'wing'
+    | 'petal'
+    | 'ring'
+    | 'spiral_arm'
+    | 'arc'
+    | 'box'
+    | 'flame_lobe'
+    | 'mountain_peak';
+  partId: SemanticPartId;
+  weight: number; // relative particle density weight
+  center: [number, number, number];
+  scale: [number, number, number];
+  rotation?: [number, number, number];
+  color: [number, number, number]; // linear-ish sRGB 0..1
+  colorBlend: number; // 0 = VISION tint, 1 = anatomical colour
+  sizeScale: number;
+  // Optional extra parameters for parametric shapes
+  paramA?: number;
+  paramB?: number;
+  paramC?: number;
+}
+
+export interface ProceduralMeshData {
+  shapeId: MorphShapeId;
+  label: string;
+  category: MorphShapeCategory;
+  motionProfile: MotionProfileId;
+  primitives: GeometryPrimitive[];
+  boundsRadius: number;
+  headCenter: [number, number, number];
+  source: 'procedural' | 'external_asset' | 'fallback';
+  note?: string;
+}
+
+/**
+ * Compact typed-array particle target cloud.
+ * Zero per-particle JS objects — safe for hundreds of thousands of vertices.
+ */
+export interface ParticleTargetCloud {
+  shapeId: MorphShapeId;
+  label: string;
+  category: MorphShapeCategory;
+  motionProfile: MotionProfileId;
+  particleCount: number;
+  positions: Float32Array; // count * 3
+  normals: Float32Array; // count * 3
+  colors: Float32Array; // count * 3
+  colorBlend: Float32Array; // count
+  partIds: Float32Array; // count
+  sizes: Float32Array; // count
+  headCenter: [number, number, number];
+  boundsRadius: number;
+  generationMs: number;
+  memoryBytes: number;
+  source: 'procedural' | 'external_asset' | 'fallback';
+  note?: string;
+}
+
+export interface ShapeIntent {
+  detected: boolean;
+  shapeId: MorphShapeId;
+  rawPhrase: string;
+  label: string;
+  action?: 'transform' | 'restore_original' | 'flap' | 'animate' | 'query';
+  keepTalking: boolean;
+  confidence: number;
+  customDescription?: string;
+  fallbackReason?: string;
+}
+
+export interface ProceduralMotionFrame {
+  time: number;
+  breathPhase: number;
+  headYaw: number;
+  headPitch: number;
+  headRoll: number;
+  eyeBlink: number; // 0=open, 1=closed
+  mouthOpen: number; // 0=closed, 1=wide open
+  wingFlap: number; // -1..1
+  petalOpen: number; // 0..1
+  bodyBob: number;
+  bodyBounce: number;
+  earTwitch: number;
+  spiralSpin: number;
+  planetSpin: number;
+  flameFlicker: number;
+  energyPulse: number;
+}
+
+export interface SpeechMotionDelta {
+  mouthOpen: number; // 0..1 synced strictly to real audio
+  headNod: number; // impulse from speech onset / mid band
+  bodyBeat: number; // subtle bounce from low band
+  wingBoost: number; // faster expressive motion while speaking
+  glowPulse: number; // luminosity pulse while speaking
+  speaking: boolean;
+}
+
+export interface ParticleUniverseMetrics {
+  /** Designed addressable universe capacity (hierarchical octree virtual slots). */
+  universeCapacity: number;
+  /** Typed-array particle capacity currently allocated in CPU/GPU staging pools. */
+  allocatedCapacity: number;
+  /** Exact particles resident in GPU vertex buffers right now. */
+  residentGpuParticles: number;
+  /** Active particles being simulated in the current morph/animation pass. */
+  activeSimulatedParticles: number;
+  /** Exact particles drawn in the latest rendered frame after LOD/culling. */
+  renderedThisFrame: number;
+  /** Chunk geometry summary. */
+  totalChunks: number;
+  residentChunks: number;
+  chunkSize: number;
+  /** Estimated VRAM bytes used by particle buffers. */
+  estimatedGpuMemoryBytes: number;
+  /** Real hardware backend acquired (WebGPU only if adapter+device actually created). */
+  backend: 'WebGPU' | 'WebGL2';
+  /** Active quality preset / budget tier. */
+  qualityTier: 'eco' | 'balanced' | 'high' | 'ultra' | 'adaptive';
+  /** Rolling frame rate & last target generation time. */
+  fps: number;
+  lastTransformMs: number;
+}
+
+export interface TransformationHistoryEntry {
+  id: string;
+  timestamp: string;
+  fromShape: MorphShapeId;
+  toShape: MorphShapeId;
+  label: string;
+  source: 'user' | 'voice' | 'ai' | 'system';
+  reason: string;
+  durationMs: number;
+  keepTalking: boolean;
+  emotionAtTime: EmotionId;
+}

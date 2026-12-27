@@ -49,20 +49,136 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     mode: 'push_to_talk',
     language: 'en-US',
     autoSpeak: false,
+    wakeWordEnabled: false,
+    wakePhrase: 'VISION',
+    autoListenAfterResponse: true,
+    silenceTimeoutMs: 1800,
+    voiceAcknowledgement: true,
+    noiseSuppression: true,
+    echoCancellation: true,
+    autoGainControl: true,
+    interruptOnSpeech: true,
+    muted: false,
+    audioAnimation: {
+      enabled: true,
+      micReactive: true,
+      speakerReactive: true,
+      sensitivity: 1.15,
+      particleIntensity: 1.0,
+      waveIntensity: 1.1,
+      frequencyBandIntensity: 1.0,
+      idleIntensity: 1.0,
+    },
+    captions: {
+      enabled: true,
+      mode: 'compact',
+      position: 'below_sphere',
+      textSize: 'md',
+      durationMs: 6000,
+      showUserSpeech: true,
+      showAssistantSpeech: true,
+      syncWithPlayback: true,
+    },
+    reliability: {
+      autoRetry: true,
+      speechTimeoutMs: 35_000,
+      interruptionSensitivity: 0.65,
+      silenceDetection: true,
+      sessionRecovery: true,
+    },
     elevenLabs: {
-      voiceId: 'pNInz6obpgDQGcFmaJgB', // Deep, calm male voice preset ID
+      voiceId: 'pNInz6obpgDQGcFmaJgB', // Deep, calm, mature male voice preset ID
       voiceName: 'Adam (Deep Calm)',
       modelId: 'eleven_multilingual_v2',
       stability: 0.62,
       similarityBoost: 0.78,
       style: 0.25,
       speed: 0.98,
+      speakerBoost: true,
       outputFormat: 'mp3_44100_128',
+      favouriteVoiceIds: [],
     },
   },
   ai: {
     defaultProvider: 'openrouter',
-    fallbackProvider: 'nvidia',
+    fallbackProvider: null,
+    primary: {
+      provider: 'openrouter',
+      modelId: 'anthropic/claude-3.5-sonnet',
+      modelName: 'Claude 3.5 Sonnet',
+      selectedAt: '2026-12-26T00:00:00.000Z',
+    },
+    shortcuts: [
+      {
+        id: 'slot-1',
+        slotIndex: 0,
+        enabled: true,
+        provider: 'openrouter',
+        modelId: 'anthropic/claude-3.5-sonnet',
+        modelName: 'Claude 3.5 Sonnet',
+        displayName: 'Primary',
+        icon: 'sparkles',
+      },
+      {
+        id: 'slot-2',
+        slotIndex: 1,
+        enabled: true,
+        provider: 'openrouter',
+        modelId: 'openai/gpt-4o-mini',
+        modelName: 'GPT-4o mini',
+        displayName: 'Fast',
+        icon: 'zap',
+      },
+      {
+        id: 'slot-3',
+        slotIndex: 2,
+        enabled: true,
+        provider: 'openrouter',
+        modelId: 'deepseek/deepseek-r1',
+        modelName: 'DeepSeek R1',
+        displayName: 'Reason',
+        icon: 'brain',
+      },
+      {
+        id: 'slot-4',
+        slotIndex: 3,
+        enabled: true,
+        provider: 'nvidia',
+        modelId: 'meta/llama-3.3-70b-instruct',
+        modelName: 'Llama 3.3 70B Instruct',
+        displayName: 'NVIDIA',
+        icon: 'cpu',
+      },
+      {
+        id: 'slot-5',
+        slotIndex: 4,
+        enabled: true,
+        provider: 'openrouter',
+        modelId: 'qwen/qwen-2.5-coder-32b-instruct',
+        modelName: 'Qwen 2.5 Coder 32B',
+        displayName: 'Code',
+        icon: 'code',
+      },
+    ],
+    fallback: {
+      enabled: false,
+      first: null,
+      second: null,
+      onUnavailable: true,
+      onRateLimit: true,
+      onServerError: true,
+    },
+    params: {
+      temperature: 0.65,
+      maxTokens: 2048,
+      topP: undefined,
+      reasoningEffort: undefined,
+      stream: true,
+    },
+    favourites: [],
+    notes: {},
+    recents: [],
+    comparisonIds: [],
     nvidia: {
       baseUrl: 'https://integrate.api.nvidia.com/v1',
       model: 'meta/llama-3.3-70b-instruct',
@@ -81,7 +197,22 @@ export const DEFAULT_SETTINGS: VisionSettings = {
     allowPopups: false,
     downloadLocation: 'Downloads',
   },
+  identity: {
+    shape: 'atomic_core',
+    colorProfile: 'violet_blue',
+    primaryColor: '#3b82f6',
+    secondaryColor: '#7c3aed',
+    brightness: 1.12,
+    glowIntensity: 1.15,
+    orbitalSpeed: 1.0,
+    waveIntensity: 1.05,
+    particleDensity: 1.0,
+  },
 };
+
+export const DEFAULT_IDENTITY_PREFERENCE = DEFAULT_SETTINGS.identity!;
+
+export const DEFAULT_HOME_SHORTCUTS = DEFAULT_SETTINGS.ai.shortcuts;
 
 export const DEFAULT_BOOKMARKS: BookmarkItem[] = [
   {
@@ -153,7 +284,12 @@ export const STORAGE_KEYS = {
   memories: 'vision.memories.v2',
   bookmarks: 'vision.bookmarks.v2',
   history: 'vision.history.v2',
+  aiUsage: 'vision.ai_usage.v1',
 };
+
+export function modelKey(provider: string, modelId: string): string {
+  return `${provider}::${modelId}`;
+}
 
 export function createId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

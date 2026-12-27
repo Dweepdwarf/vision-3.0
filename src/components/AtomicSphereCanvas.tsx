@@ -3,13 +3,17 @@ import {
   AtomicParticleEngine,
   type AtomicEngineState,
 } from '../engine/AtomicParticleEngine';
-import type { EngineTelemetry, ParticleQualityPreset } from '../types/vision';
+import type { VISIONIdentityController } from '../engine/VISIONIdentityController';
+import type { AudioMetricsFrame, EngineTelemetry, ParticleQualityPreset } from '../types/vision';
 
 interface AtomicSphereCanvasProps {
   engineState: AtomicEngineState;
   qualityPreset: ParticleQualityPreset;
   onTelemetry?: (t: EngineTelemetry) => void;
   resetSignal?: number;
+  sampleAudio?: () => Readonly<AudioMetricsFrame>;
+  identityController?: VISIONIdentityController;
+  onEngineReady?: (engine: AtomicParticleEngine | null) => void;
 }
 
 export function AtomicSphereCanvas({
@@ -17,25 +21,42 @@ export function AtomicSphereCanvas({
   qualityPreset,
   onTelemetry,
   resetSignal,
+  sampleAudio,
+  identityController,
+  onEngineReady,
 }: AtomicSphereCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<AtomicEngineState>(engineState);
   const engineRef = useRef<AtomicParticleEngine | null>(null);
   const onTelemetryRef = useRef(onTelemetry);
+  const sampleAudioRef = useRef<(() => Readonly<AudioMetricsFrame>) | undefined>(sampleAudio);
+  const identityRef = useRef<VISIONIdentityController | undefined>(identityController);
+  const onEngineReadyRef = useRef(onEngineReady);
 
   stateRef.current = engineState;
   onTelemetryRef.current = onTelemetry;
+  sampleAudioRef.current = sampleAudio;
+  identityRef.current = identityController;
+  onEngineReadyRef.current = onEngineReady;
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new AtomicParticleEngine(container, stateRef, (t) => {
-      onTelemetryRef.current?.(t);
-    });
+    const engine = new AtomicParticleEngine(
+      container,
+      stateRef,
+      (t) => {
+        onTelemetryRef.current?.(t);
+      },
+      sampleAudioRef,
+      identityRef.current,
+    );
     engineRef.current = engine;
+    onEngineReadyRef.current?.(engine);
 
     return () => {
+      onEngineReadyRef.current?.(null);
       engine.dispose();
       engineRef.current = null;
     };

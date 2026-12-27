@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { getDecryptedSecret } from './secrets';
 import type {
+  AIUsageEntry,
   BookmarkItem,
   ChatMessage,
   Conversation,
@@ -143,6 +144,26 @@ export async function runNeonMigrations(): Promise<{ ok: boolean; error?: string
         value_json JSONB NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS selected_provider TEXT;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS selected_model TEXT;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS selected_model_name TEXT;
+      CREATE TABLE IF NOT EXISTS ai_usage (
+        id TEXT PRIMARY KEY,
+        timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        provider TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        model_name TEXT,
+        prompt_tokens INTEGER,
+        completion_tokens INTEGER,
+        total_tokens INTEGER,
+        estimated_cost_usd DOUBLE PRECISION,
+        latency_ms INTEGER,
+        status TEXT NOT NULL,
+        fallback_used BOOLEAN NOT NULL DEFAULT FALSE,
+        conversation_id TEXT,
+        error_code TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_usage_timestamp ON ai_usage(timestamp DESC);
     `);
     return { ok: true };
   } catch (err) {
@@ -162,9 +183,14 @@ export async function loadAllConversationsFromDb(): Promise<Conversation[] | nul
     id: string;
     title: string;
     pinned: boolean;
+    selected_provider: string | null;
+    selected_model: string | null;
+    selected_model_name: string | null;
     created_at: Date;
     updated_at: Date;
-  }>('SELECT id, title, pinned, created_at, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 200');
+  }>(
+    'SELECT id, title, pinned, selected_provider, selected_model, selected_model_name, created_at, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 200',
+  );
 
   const msgRes = await pool.query<{
     id: string;
@@ -204,6 +230,9 @@ export async function loadAllConversationsFromDb(): Promise<Conversation[] | nul
     id: c.id,
     title: c.title,
     pinned: c.pinned,
+    provider: (c.selected_provider ?? undefined) as Conversation['provider'],
+    model: c.selected_model ?? undefined,
+    modelName: c.selected_model_name ?? undefined,
     createdAt: new Date(c.created_at).toISOString(),
     updatedAt: new Date(c.updated_at).toISOString(),
     messages: byConv.get(c.id) ?? [],
@@ -219,17 +248,32 @@ export async function upsertConversationInDb(conv: Conversation): Promise<void> 
   try {
     await client.query('BEGIN');
     await client.query(
-      `INSERT INTO conversations (id, title, pinned, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, pinned = EXCLUDED.pinned, updated_at = EXCLUDED.updated_at`,
-      [conv.id, conv.title, conv.pinned, conv.createdAt, conv.updatedAt],
+      `INSERT INTO conversations (id, title, pinned, selected_provider, selected_model, selected_model_name, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         pinned = EXCLUDED.pinned,
+         selected_provider = EXCLUDED.selected_provider,
+         selected_model = EXCLUDED.selected_model,
+         selected_model_name = EXCLUDED.selected_model_name,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        conv.id,
+        conv.title,
+        conv.pinned,
+        conv.provider ?? null,
+        conv.model ?? null,
+        conv.modelName ?? null,
+        conv.createdAt,
+        conv.updatedAt,
+      ],
     );
 
     for (const msg of conv.messages) {
       await client.query(
         `INSERT INTO messages (id, conversation_id, role, content, provider, model, user_emotion, vision_emotion, page_context_url, usage_json, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, usage_json = EXCLUDED.usage_json`,
+         ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, provider = EXCLUDED.provider, model = EXCLUDED.model, usage_json = EXCLUDED.usage_json`,
         [
           msg.id,
           conv.id,
@@ -347,4 +391,108 @@ export async function exportDatabaseSnapshot(): Promise<{
       visitedAt: new Date(h.visited_at).toISOString(),
     })),
   };
+}
+
+export async function getPreferenceFromDb<T = unknown>(key: string): Promise<T | null> {
+  const pool = getNeonPool();
+  if (!pool) return null;
+  await runNeonMigrations();
+  const res = await pool.query<{ value_json: T }>(
+    'SELECT value_json FROM preferences WHERE key = $1 LIMIT 1',
+    [key],
+  );
+  return res.rows[0]?.value_json ?? null;
+}
+
+export async function setPreferenceInDb(key: string, value: unknown): Promise<void> {
+  const pool = getNeonPool();
+  if (!pool) throw new Error('Neon database is not configured.');
+  await runNeonMigrations();
+  await pool.query(
+    `INSERT INTO preferences (key, value_json, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [key, JSON.stringify(value)],
+  );
+}
+
+export async function recordUsageInDb(entry: AIUsageEntry): Promise<void> {
+  const pool = getNeonPool();
+  if (!pool) throw new Error('Neon database is not configured.');
+  await runNeonMigrations();
+  await pool.query(
+    `INSERT INTO ai_usage (
+       id, timestamp, provider, model_id, model_name, prompt_tokens, completion_tokens,
+       total_tokens, estimated_cost_usd, latency_ms, status, fallback_used, conversation_id, error_code
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      entry.id,
+      entry.timestamp,
+      entry.provider,
+      entry.modelId,
+      entry.modelName ?? null,
+      entry.promptTokens ?? null,
+      entry.completionTokens ?? null,
+      entry.totalTokens ?? null,
+      entry.estimatedCostUsd ?? null,
+      entry.latencyMs ?? null,
+      entry.status,
+      Boolean(entry.fallbackUsed),
+      entry.conversationId ?? null,
+      entry.errorCode ?? null,
+    ],
+  );
+}
+
+export async function listUsageFromDb(limit = 500): Promise<AIUsageEntry[] | null> {
+  const pool = getNeonPool();
+  if (!pool) return null;
+  await runNeonMigrations();
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 1000);
+  const res = await pool.query<{
+    id: string;
+    timestamp: Date;
+    provider: string;
+    model_id: string;
+    model_name: string | null;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    total_tokens: number | null;
+    estimated_cost_usd: number | null;
+    latency_ms: number | null;
+    status: string;
+    fallback_used: boolean;
+    conversation_id: string | null;
+    error_code: string | null;
+  }>(
+    `SELECT id, timestamp, provider, model_id, model_name, prompt_tokens, completion_tokens,
+            total_tokens, estimated_cost_usd, latency_ms, status, fallback_used, conversation_id, error_code
+     FROM ai_usage ORDER BY timestamp DESC LIMIT $1`,
+    [safeLimit],
+  );
+  return res.rows.map((r) => ({
+    id: r.id,
+    timestamp: new Date(r.timestamp).toISOString(),
+    provider: r.provider === 'nvidia' ? 'nvidia' : 'openrouter',
+    modelId: r.model_id,
+    modelName: r.model_name ?? undefined,
+    promptTokens: r.prompt_tokens ?? undefined,
+    completionTokens: r.completion_tokens ?? undefined,
+    totalTokens: r.total_tokens ?? undefined,
+    estimatedCostUsd: r.estimated_cost_usd ?? undefined,
+    latencyMs: r.latency_ms ?? undefined,
+    status: (r.status === 'error' || r.status === 'cancelled' ? r.status : 'ok') as AIUsageEntry['status'],
+    fallbackUsed: r.fallback_used,
+    conversationId: r.conversation_id ?? undefined,
+    errorCode: r.error_code ?? undefined,
+  }));
+}
+
+export async function clearUsageInDb(): Promise<void> {
+  const pool = getNeonPool();
+  if (!pool) throw new Error('Neon database is not configured.');
+  await runNeonMigrations();
+  await pool.query('DELETE FROM ai_usage');
 }

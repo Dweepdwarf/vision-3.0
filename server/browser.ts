@@ -1,5 +1,15 @@
 import dns from 'node:dns/promises';
-import { isBlockedHostname, validateExternalHttpUrl } from '../src/utils/urlSecurity';
+import { getDecryptedSecret } from './secrets';
+import {
+  buildGoogleVerticalUrl,
+  isBlockedHostname,
+  validateExternalHttpUrl,
+} from '../src/utils/urlSecurity';
+import type {
+  BrowserSearchPayload,
+  SearchSourceItem,
+  SearchVertical,
+} from '../src/types/vision';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 12_000;
@@ -48,6 +58,31 @@ function extractMetaDescription(html: string): string {
     html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i) ??
     html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i);
   return m ? decodeHtmlEntities(m[1].trim()) : '';
+}
+
+function extractPublishedDate(html: string): string | undefined {
+  const patterns = [
+    /<meta[^>]+property=["']article:published_time["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']article:published_time["']/i,
+    /<meta[^>]+name=["'](?:pubdate|publishdate|date|dc\.date|citation_publication_date)["'][^>]+content=["']([^"']+)["']/i,
+    /"datePublished"\s*:\s*"([^"]{4,40})"/i,
+    /<time[^>]+datetime=["']([^"']+)["']/i,
+  ];
+  for (const rx of patterns) {
+    const m = html.match(rx);
+    if (m?.[1]) {
+      const cleaned = decodeHtmlEntities(m[1].trim()).slice(0, 40);
+      if (/\d{4}/.test(cleaned)) return cleaned;
+    }
+  }
+  return undefined;
+}
+
+function extractSiteName(html: string, fallbackHost: string): string {
+  const m =
+    html.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']*)["']/i) ??
+    html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:site_name["']/i);
+  return (m ? decodeHtmlEntities(m[1].trim()) : '') || fallbackHost.replace(/^www\./, '');
 }
 
 function extractReadableText(html: string): string {
@@ -143,9 +178,14 @@ export interface FetchedPageResult {
   status: number;
   favicon?: string;
   iframeBlocked: boolean;
+  publishedDate?: string;
+  sourceName?: string;
 }
 
-export async function fetchAndExtractPage(rawUrl: string): Promise<FetchedPageResult> {
+export async function fetchAndExtractPage(
+  rawUrl: string,
+  externalSignal?: AbortSignal,
+): Promise<FetchedPageResult> {
   const validated = validateExternalHttpUrl(rawUrl);
   if (!validated.ok) {
     throw new Error(validated.error);
@@ -158,13 +198,15 @@ export async function fetchAndExtractPage(rawUrl: string): Promise<FetchedPageRe
   for (let hop = 0; hop < 4; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const onAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onAbort, { once: true });
     try {
       response = await fetch(currentUrl.toString(), {
         method: 'GET',
         redirect: 'manual',
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (compatible; VISIONDesktop/2.0; +https://vision.local)',
+            'Mozilla/5.0 (compatible; VISIONDesktop/3.0; +https://vision.local)',
           Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
         },
@@ -172,6 +214,7 @@ export async function fetchAndExtractPage(rawUrl: string): Promise<FetchedPageRe
       });
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onAbort);
     }
 
     if (response.status >= 300 && response.status < 400) {
@@ -202,6 +245,10 @@ export async function fetchAndExtractPage(rawUrl: string): Promise<FetchedPageRe
   const textContent = isHtml ? extractReadableText(bodyText) : bodyText.slice(0, 12_000);
   const links = isHtml ? extractLinks(bodyText, currentUrl.toString()) : [];
   const favicon = isHtml ? extractFavicon(bodyText, currentUrl.toString()) : undefined;
+  const publishedDate = isHtml ? extractPublishedDate(bodyText) : undefined;
+  const sourceName = isHtml
+    ? extractSiteName(bodyText, currentUrl.hostname)
+    : currentUrl.hostname.replace(/^www\./, '');
 
   return {
     finalUrl: currentUrl.toString(),
@@ -214,6 +261,8 @@ export async function fetchAndExtractPage(rawUrl: string): Promise<FetchedPageRe
     status: response.status,
     favicon,
     iframeBlocked,
+    publishedDate,
+    sourceName,
   };
 }
 
@@ -293,4 +342,473 @@ export async function searchWebDuckDuckGo(query: string): Promise<
   }
 
   return fallbackResults;
+}
+
+function getHostnameLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function safeImageUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const check = validateExternalHttpUrl(raw);
+  return check.ok ? check.url.toString() : undefined;
+}
+
+export async function testSerperConnection(): Promise<{
+  ok: boolean;
+  resultCount?: number;
+  error?: string;
+}> {
+  const apiKey = getDecryptedSecret('serper');
+  if (!apiKey) {
+    return { ok: false, error: 'Serper API key is not configured.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ q: 'OpenAI', num: 3 }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${text.slice(0, 180) || res.statusText}` };
+    }
+    const json = (await res.json()) as { organic?: unknown[] };
+    return { ok: true, resultCount: Array.isArray(json.organic) ? json.organic.length : 0 };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message.slice(0, 180) : 'Serper test failed.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function testBraveSearchConnection(): Promise<{
+  ok: boolean;
+  resultCount?: number;
+  error?: string;
+}> {
+  const apiKey = getDecryptedSecret('brave_search');
+  if (!apiKey) {
+    return { ok: false, error: 'Brave Search API key is not configured.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch('https://api.search.brave.com/res/v1/web/search?q=science&count=3', {
+      headers: {
+        Accept: 'application/json',
+        'X-Subscription-Token': apiKey,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${text.slice(0, 180) || res.statusText}` };
+    }
+    const json = (await res.json()) as { web?: { results?: unknown[] } };
+    return { ok: true, resultCount: Array.isArray(json.web?.results) ? json.web.results.length : 0 };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message.slice(0, 180) : 'Brave Search test failed.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchWithSerper(
+  query: string,
+  vertical: SearchVertical,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<SearchSourceItem[]> {
+  const endpointMap: Record<SearchVertical, string> = {
+    all: 'https://google.serper.dev/search',
+    images: 'https://google.serper.dev/images',
+    news: 'https://google.serper.dev/news',
+    videos: 'https://google.serper.dev/videos',
+    maps: 'https://google.serper.dev/places',
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch(endpointMap[vertical], {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ q: query, num: 10 }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Serper API returned HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    const items: SearchSourceItem[] = [];
+
+    if (vertical === 'images' && Array.isArray(data.images)) {
+      for (const raw of data.images as Array<Record<string, unknown>>) {
+        const link = typeof raw.link === 'string' ? raw.link : '';
+        const v = validateExternalHttpUrl(link);
+        if (!v.ok) continue;
+        items.push({
+          id: items.length + 1,
+          title: typeof raw.title === 'string' ? raw.title : getHostnameLabel(link),
+          url: v.url.toString(),
+          snippet: typeof raw.source === 'string' ? raw.source : '',
+          sourceName: typeof raw.source === 'string' ? raw.source : getHostnameLabel(link),
+          imageUrl: safeImageUrl(typeof raw.imageUrl === 'string' ? raw.imageUrl : undefined),
+          thumbnailUrl: safeImageUrl(typeof raw.thumbnailUrl === 'string' ? raw.thumbnailUrl : undefined),
+        });
+        if (items.length >= 12) break;
+      }
+      return items;
+    }
+
+    if (vertical === 'news' && Array.isArray(data.news)) {
+      for (const raw of data.news as Array<Record<string, unknown>>) {
+        const link = typeof raw.link === 'string' ? raw.link : '';
+        const v = validateExternalHttpUrl(link);
+        if (!v.ok) continue;
+        items.push({
+          id: items.length + 1,
+          title: typeof raw.title === 'string' ? raw.title : getHostnameLabel(link),
+          url: v.url.toString(),
+          snippet: typeof raw.snippet === 'string' ? raw.snippet : '',
+          publishedDate: typeof raw.date === 'string' ? raw.date : undefined,
+          sourceName: typeof raw.source === 'string' ? raw.source : getHostnameLabel(link),
+          thumbnailUrl: safeImageUrl(typeof raw.imageUrl === 'string' ? raw.imageUrl : undefined),
+        });
+        if (items.length >= 10) break;
+      }
+      return items;
+    }
+
+    if (vertical === 'videos' && Array.isArray(data.videos)) {
+      for (const raw of data.videos as Array<Record<string, unknown>>) {
+        const link = typeof raw.link === 'string' ? raw.link : '';
+        const v = validateExternalHttpUrl(link);
+        if (!v.ok) continue;
+        items.push({
+          id: items.length + 1,
+          title: typeof raw.title === 'string' ? raw.title : getHostnameLabel(link),
+          url: v.url.toString(),
+          snippet: typeof raw.snippet === 'string' ? raw.snippet : '',
+          publishedDate: typeof raw.date === 'string' ? raw.date : undefined,
+          sourceName: typeof raw.channel === 'string' ? raw.channel : getHostnameLabel(link),
+          thumbnailUrl: safeImageUrl(typeof raw.imageUrl === 'string' ? raw.imageUrl : undefined),
+          duration: typeof raw.duration === 'string' ? raw.duration : undefined,
+        });
+        if (items.length >= 10) break;
+      }
+      return items;
+    }
+
+    if (vertical === 'maps' && Array.isArray(data.places)) {
+      for (const raw of data.places as Array<Record<string, unknown>>) {
+        const title = typeof raw.title === 'string' ? raw.title : 'Place';
+        const address = typeof raw.address === 'string' ? raw.address : '';
+        const rawLink = typeof raw.website === 'string' ? raw.website : '';
+        const validSite = rawLink ? validateExternalHttpUrl(rawLink) : null;
+        const mapUrl = validSite?.ok
+          ? validSite.url.toString()
+          : buildGoogleVerticalUrl(`${title} ${address}`.trim(), 'maps');
+        items.push({
+          id: items.length + 1,
+          title,
+          url: mapUrl,
+          snippet: address || (typeof raw.category === 'string' ? raw.category : ''),
+          address,
+          rating: typeof raw.rating === 'number' ? raw.rating : undefined,
+          sourceName: 'Google Maps',
+        });
+        if (items.length >= 10) break;
+      }
+      return items;
+    }
+
+    if (Array.isArray(data.organic)) {
+      for (const raw of data.organic as Array<Record<string, unknown>>) {
+        const link = typeof raw.link === 'string' ? raw.link : '';
+        const v = validateExternalHttpUrl(link);
+        if (!v.ok) continue;
+        items.push({
+          id: items.length + 1,
+          title: typeof raw.title === 'string' ? raw.title : getHostnameLabel(link),
+          url: v.url.toString(),
+          snippet: typeof raw.snippet === 'string' ? raw.snippet : '',
+          publishedDate: typeof raw.date === 'string' ? raw.date : undefined,
+          sourceName: getHostnameLabel(link),
+        });
+        if (items.length >= 10) break;
+      }
+    }
+    return items;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+async function searchWithBrave(
+  query: string,
+  vertical: SearchVertical,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<SearchSourceItem[]> {
+  const pathMap: Record<SearchVertical, string> = {
+    all: 'https://api.search.brave.com/res/v1/web/search',
+    images: 'https://api.search.brave.com/res/v1/images/search',
+    news: 'https://api.search.brave.com/res/v1/news/search',
+    videos: 'https://api.search.brave.com/res/v1/videos/search',
+    maps: 'https://api.search.brave.com/res/v1/web/search',
+  };
+  const q = vertical === 'maps' ? `${query} location map` : query;
+  const target = `${pathMap[vertical]}?q=${encodeURIComponent(q)}&count=10`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch(target, {
+      headers: {
+        Accept: 'application/json',
+        'X-Subscription-Token': apiKey,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Brave Search API returned HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    const items: SearchSourceItem[] = [];
+
+    if (vertical === 'images' && Array.isArray(data.results)) {
+      for (const raw of data.results as Array<Record<string, unknown>>) {
+        const link = typeof raw.url === 'string' ? raw.url : '';
+        const v = validateExternalHttpUrl(link);
+        if (!v.ok) continue;
+        const props = (raw.properties ?? {}) as Record<string, unknown>;
+        const thumb = (raw.thumbnail ?? {}) as Record<string, unknown>;
+        items.push({
+          id: items.length + 1,
+          title: typeof raw.title === 'string' ? raw.title : getHostnameLabel(link),
+          url: v.url.toString(),
+          snippet: typeof raw.source === 'string' ? raw.source : '',
+          sourceName: typeof raw.source === 'string' ? raw.source : getHostnameLabel(link),
+          imageUrl: safeImageUrl(typeof props.url === 'string' ? props.url : undefined),
+          thumbnailUrl: safeImageUrl(typeof thumb.src === 'string' ? thumb.src : undefined),
+        });
+        if (items.length >= 12) break;
+      }
+      return items;
+    }
+
+    const rawList =
+      vertical === 'news' || vertical === 'videos'
+        ? (Array.isArray(data.results) ? data.results : [])
+        : Array.isArray((data.web as { results?: unknown[] } | undefined)?.results)
+          ? (data.web as { results: unknown[] }).results
+          : [];
+
+    for (const rawObj of rawList as Array<Record<string, unknown>>) {
+      const link = typeof rawObj.url === 'string' ? rawObj.url : '';
+      const v = validateExternalHttpUrl(link);
+      if (!v.ok) continue;
+      const thumb = (rawObj.thumbnail ?? {}) as Record<string, unknown>;
+      items.push({
+        id: items.length + 1,
+        title: typeof rawObj.title === 'string' ? decodeHtmlEntities(rawObj.title) : getHostnameLabel(link),
+        url: v.url.toString(),
+        snippet:
+          typeof rawObj.description === 'string'
+            ? decodeHtmlEntities(rawObj.description.replace(/<[^>]+>/g, ''))
+            : '',
+        publishedDate: typeof rawObj.age === 'string' ? rawObj.age : undefined,
+        sourceName: getHostnameLabel(link),
+        thumbnailUrl: safeImageUrl(typeof thumb.src === 'string' ? thumb.src : undefined),
+      });
+      if (items.length >= 10) break;
+    }
+    return items;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function searchWebMulti(
+  query: string,
+  vertical: SearchVertical = 'all',
+  signal?: AbortSignal,
+): Promise<BrowserSearchPayload> {
+  const cleanQuery = query.trim();
+  const canonicalGoogleUrl = buildGoogleVerticalUrl(cleanQuery, vertical);
+  if (!cleanQuery) {
+    return {
+      query: '',
+      vertical,
+      canonicalGoogleUrl,
+      searchProvider: 'duckduckgo_wiki',
+      providerLabel: 'Live Web Search',
+      results: [],
+    };
+  }
+
+  // 1. Prefer real Google Search API via Serper when configured in Secret Manager / env
+  const serperKey = getDecryptedSecret('serper');
+  if (serperKey) {
+    try {
+      const results = await searchWithSerper(cleanQuery, vertical, serperKey, signal);
+      return {
+        query: cleanQuery,
+        vertical,
+        canonicalGoogleUrl,
+        searchProvider: 'serper',
+        providerLabel: 'Google Search (Serper API)',
+        results,
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Fall through cleanly with note
+    }
+  }
+
+  // 2. Next prefer Brave Search API when configured
+  const braveKey = getDecryptedSecret('brave_search');
+  if (braveKey) {
+    try {
+      const results = await searchWithBrave(cleanQuery, vertical, braveKey, signal);
+      return {
+        query: cleanQuery,
+        vertical,
+        canonicalGoogleUrl,
+        searchProvider: 'brave_search',
+        providerLabel: 'Brave Search API',
+        results,
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+    }
+  }
+
+  // 3. Fallback: Real live DuckDuckGo + Wikipedia web search (zero API key required)
+  const verticalQuery =
+    vertical === 'news'
+      ? `${cleanQuery} news`
+      : vertical === 'images'
+        ? `${cleanQuery} images`
+        : vertical === 'videos'
+          ? `${cleanQuery} video`
+          : vertical === 'maps'
+            ? `${cleanQuery} location map`
+            : cleanQuery;
+
+  const rawResults = await searchWebDuckDuckGo(verticalQuery);
+  const results: SearchSourceItem[] = rawResults.map((r, idx) => ({
+    id: idx + 1,
+    title: r.title,
+    url: r.url,
+    snippet: r.snippet,
+    sourceName: getHostnameLabel(r.url),
+  }));
+
+  const note =
+    vertical !== 'all'
+      ? `Showing live web results for Google ${vertical[0].toUpperCase() + vertical.slice(1)}. Add a Serper or Brave Search API key in Settings → Secrets for dedicated ${vertical} results in web preview.`
+      : 'Web preview cannot iframe google.com directly. Showing real live web results from DuckDuckGo/Wikipedia while preserving your Google Search URL. Add a Serper API key for direct Google results here, or run npm run desktop for embedded Chromium.';
+
+  return {
+    query: cleanQuery,
+    vertical,
+    canonicalGoogleUrl,
+    searchProvider: 'duckduckgo_wiki',
+    providerLabel: 'Live Web Index (DuckDuckGo / Wikipedia)',
+    results,
+    note,
+  };
+}
+
+export async function getSearchSuggestions(query: string): Promise<string[]> {
+  const clean = query.trim();
+  if (!clean || clean.length < 2 || clean.length > 160) return [];
+  // Skip suggestions when user is clearly typing a full URL
+  if (/^https?:\/\//i.test(clean)) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://suggestqueries.google.com/complete/search?client=firefox&hl=en&q=${encodeURIComponent(clean)}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; VISIONDesktop/3.0)',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as unknown;
+    if (!Array.isArray(data) || !Array.isArray(data[1])) return [];
+    return data[1]
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, 7)
+      .map((item) => item.trim());
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchMultiplePages(
+  urls: string[],
+  maxConcurrency = 3,
+  signal?: AbortSignal,
+): Promise<Map<string, { ok: true; page: FetchedPageResult } | { ok: false; error: string }>> {
+  const results = new Map<string, { ok: true; page: FetchedPageResult } | { ok: false; error: string }>();
+  const uniqueUrls = Array.from(new Set(urls)).slice(0, 12);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < uniqueUrls.length) {
+      if (signal?.aborted) break;
+      const idx = cursor++;
+      const target = uniqueUrls[idx];
+      try {
+        const page = await fetchAndExtractPage(target, signal);
+        if (page.status >= 400 || page.textContent.trim().length < 40) {
+          results.set(target, {
+            ok: false,
+            error: `HTTP ${page.status} or minimal readable text returned.`,
+          });
+        } else {
+          results.set(target, { ok: true, page });
+        }
+      } catch (err) {
+        results.set(target, {
+          ok: false,
+          error: err instanceof Error ? err.message.slice(0, 160) : 'Unable to fetch page.',
+        });
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(maxConcurrency, uniqueUrls.length || 1) }, () => worker());
+  await Promise.all(workers);
+  return results;
 }

@@ -1,4 +1,14 @@
 export type SearchEngineId = 'duckduckgo' | 'google' | 'bing' | 'brave';
+export type SearchVerticalId = 'all' | 'images' | 'news' | 'videos' | 'maps';
+
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 export function buildSearchUrl(query: string, engine: SearchEngineId = 'google'): string {
   const encoded = encodeURIComponent(query.trim());
@@ -12,6 +22,56 @@ export function buildSearchUrl(query: string, engine: SearchEngineId = 'google')
     case 'google':
     default:
       return `https://www.google.com/search?q=${encoded}`;
+  }
+}
+
+export function buildGoogleVerticalUrl(query: string, vertical: SearchVerticalId = 'all'): string {
+  const q = query.trim();
+  const encoded = encodeURIComponent(q).replace(/%20/g, '+');
+  switch (vertical) {
+    case 'images':
+      return `https://www.google.com/search?q=${encoded}&tbm=isch`;
+    case 'news':
+      return `https://www.google.com/search?q=${encoded}&tbm=nws`;
+    case 'videos':
+      return `https://www.google.com/search?q=${encoded}&tbm=vid`;
+    case 'maps':
+      return `https://www.google.com/maps/search/?api=1&query=${encoded}`;
+    case 'all':
+    default:
+      return `https://www.google.com/search?q=${encoded}`;
+  }
+}
+
+export function extractSearchFromUrl(
+  rawUrl: string,
+): { query: string; vertical: SearchVerticalId } | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isGoogle = /(^|\.)google\./i.test(host);
+    const isOther = /(duckduckgo|bing|search\.brave)\./i.test(host);
+    if (!isGoogle && !isOther) return null;
+
+    if (isGoogle && parsed.pathname.startsWith('/maps')) {
+      const q = parsed.searchParams.get('query') || parsed.searchParams.get('q');
+      if (q?.trim()) return { query: q.trim(), vertical: 'maps' };
+      return null;
+    }
+
+    const q = parsed.searchParams.get('q');
+    if (!q?.trim()) return null;
+
+    if (isGoogle) {
+      const tbm = parsed.searchParams.get('tbm');
+      const udm = parsed.searchParams.get('udm');
+      if (tbm === 'isch' || udm === '2') return { query: q.trim(), vertical: 'images' };
+      if (tbm === 'nws' || udm === '12') return { query: q.trim(), vertical: 'news' };
+      if (tbm === 'vid' || udm === '7') return { query: q.trim(), vertical: 'videos' };
+    }
+    return { query: q.trim(), vertical: 'all' };
+  } catch {
+    return null;
   }
 }
 
@@ -30,6 +90,11 @@ export function normalizeBrowserInput(raw: string, engine: SearchEngineId = 'goo
     } catch {
       return buildSearchUrl(trimmed, engine);
     }
+  }
+
+  // Treat Google search operators like site:github.com, filetype:pdf, inurl:, intitle:, related:, cache: as search queries
+  if (/^(site|filetype|ext|inurl|intitle|allintitle|allinurl|related|cache|define):/i.test(trimmed)) {
+    return buildSearchUrl(trimmed, engine);
   }
 
   // Domain-like input without scheme (e.g., wikipedia.org, github.com/foo)

@@ -10,13 +10,18 @@ import {
   saveSecret,
 } from './server/secrets';
 import {
+  clearUsageInDb,
   deleteConversationFromDb,
   deleteMemoryFromDb,
   exportDatabaseSnapshot,
+  getPreferenceFromDb,
   listMemoriesFromDb,
+  listUsageFromDb,
   loadAllConversationsFromDb,
+  recordUsageInDb,
   resetNeonPool,
   runNeonMigrations,
+  setPreferenceInDb,
   testNeonConnection,
   upsertConversationInDb,
   upsertMemoryInDb,
@@ -26,13 +31,27 @@ import {
   streamChatCompletion,
   testAIProviderConnection,
 } from './server/ai';
+import { fetchProviderCatalog } from './server/modelCatalog';
 import {
+  VISION_PREVIEW_SAMPLE_PHRASE,
   listElevenLabsVoices,
-  synthesizeElevenLabsSpeech,
+  listSharedElevenLabsVoices,
+  openElevenLabsSpeechStream,
   testElevenLabsConnection,
 } from './server/elevenlabs';
-import { fetchAndExtractPage, searchWebDuckDuckGo } from './server/browser';
-import type { EmotionId, SecretProviderId } from './src/types/vision';
+import {
+  fetchAndExtractPage,
+  getSearchSuggestions,
+  searchWebMulti,
+  testBraveSearchConnection,
+  testSerperConnection,
+} from './server/browser';
+import {
+  askAboutPage,
+  runAISearch,
+  runDeepResearch,
+} from './server/searchIntelligence';
+import type { EmotionId, SearchVertical, SecretProviderId } from './src/types/vision';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,8 +68,16 @@ app.use((_, res, next) => {
   next();
 });
 
-const SecretProviderSchema = z.enum(['nvidia', 'openrouter', 'elevenlabs', 'neon']);
+const SecretProviderSchema = z.enum([
+  'nvidia',
+  'openrouter',
+  'elevenlabs',
+  'neon',
+  'serper',
+  'brave_search',
+]);
 const AIProviderSchema = z.enum(['nvidia', 'openrouter']);
+const SearchVerticalSchema = z.enum(['all', 'images', 'news', 'videos', 'maps']);
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -108,6 +135,12 @@ app.post('/api/secrets/:provider/test', async (req, res) => {
   } else if (provider === 'elevenlabs') {
     const r = await testElevenLabsConnection();
     result = { ok: r.ok, error: r.error, detail: { voiceCount: r.voiceCount } };
+  } else if (provider === 'serper') {
+    const r = await testSerperConnection();
+    result = { ok: r.ok, error: r.error, detail: { resultCount: r.resultCount } };
+  } else if (provider === 'brave_search') {
+    const r = await testBraveSearchConnection();
+    result = { ok: r.ok, error: r.error, detail: { resultCount: r.resultCount } };
   } else {
     const r = await testNeonConnection();
     result = { ok: r.ok, error: r.error, detail: { database: r.database, version: r.version } };
@@ -122,7 +155,129 @@ app.post('/api/secrets/:provider/test', async (req, res) => {
   });
 });
 
-// AI provider routes (NVIDIA + OpenRouter)
+// AI provider catalogue, test, preferences, usage & chat routes (NVIDIA + OpenRouter)
+app.get('/api/ai/catalog/:provider', async (req, res) => {
+  const parsed = AIProviderSchema.safeParse(req.params.provider);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Unsupported AI provider.' });
+    return;
+  }
+  const baseUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl : undefined;
+  const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const catalog = await fetchProviderCatalog(parsed.data, { nvidiaBaseUrl: baseUrl, refresh });
+    res.json(catalog);
+  } catch (err) {
+    res.status(502).json({
+      provider: parsed.data,
+      models: [],
+      fetchedAt: new Date().toISOString(),
+      totalCount: 0,
+      source: 'api',
+      configured: false,
+      error: err instanceof Error ? err.message.slice(0, 220) : 'Failed to load model catalogue.',
+    });
+  }
+});
+
+app.post('/api/ai/providers/:provider/test', async (req, res) => {
+  const parsed = AIProviderSchema.safeParse(req.params.provider);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Unsupported AI provider.' });
+    return;
+  }
+  const nvidiaBaseUrl =
+    typeof req.body?.nvidiaBaseUrl === 'string' ? req.body.nvidiaBaseUrl : undefined;
+  const r = await testAIProviderConnection(parsed.data, nvidiaBaseUrl);
+  const secret = recordSecretTestResult(parsed.data, r.ok, r.error ?? null);
+  res.json({
+    ok: r.ok,
+    error: r.error ?? null,
+    detail: { modelCount: r.modelCount },
+    secret,
+  });
+});
+
+app.get('/api/ai/preferences', async (_req, res) => {
+  try {
+    const prefs = await getPreferenceFromDb('ai_control_centre');
+    if (prefs === null) {
+      res.status(503).json({ error: 'No stored preferences in Neon PostgreSQL.' });
+      return;
+    }
+    res.json({ preferences: prefs });
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message.slice(0, 200) : 'Database unavailable.' });
+  }
+});
+
+app.put('/api/ai/preferences', async (req, res) => {
+  if (!req.body || typeof req.body !== 'object') {
+    res.status(400).json({ error: 'Invalid preferences payload.' });
+    return;
+  }
+  try {
+    await setPreferenceInDb('ai_control_centre', req.body);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message.slice(0, 200) : 'Database unavailable.' });
+  }
+});
+
+const UsageEntrySchema = z.object({
+  id: z.string().min(1).max(120),
+  timestamp: z.string().min(1).max(60),
+  provider: AIProviderSchema,
+  modelId: z.string().min(1).max(200),
+  modelName: z.string().max(240).optional(),
+  promptTokens: z.number().int().min(0).optional(),
+  completionTokens: z.number().int().min(0).optional(),
+  totalTokens: z.number().int().min(0).optional(),
+  estimatedCostUsd: z.number().min(0).optional(),
+  latencyMs: z.number().int().min(0).optional(),
+  status: z.enum(['ok', 'error', 'cancelled']),
+  fallbackUsed: z.boolean().optional(),
+  conversationId: z.string().max(120).optional(),
+  errorCode: z.string().max(80).optional(),
+});
+
+app.get('/api/ai/usage', async (req, res) => {
+  const limit = Number(req.query.limit) || 500;
+  try {
+    const entries = await listUsageFromDb(limit);
+    if (entries === null) {
+      res.status(503).json({ error: 'Neon PostgreSQL is not configured.' });
+      return;
+    }
+    res.json({ entries });
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message.slice(0, 200) : 'Database unavailable.' });
+  }
+});
+
+app.post('/api/ai/usage', async (req, res) => {
+  const parsed = UsageEntrySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid usage entry payload.' });
+    return;
+  }
+  try {
+    await recordUsageInDb(parsed.data);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message.slice(0, 200) : 'Database unavailable.' });
+  }
+});
+
+app.delete('/api/ai/usage', async (_req, res) => {
+  try {
+    await clearUsageInDb();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message.slice(0, 200) : 'Database unavailable.' });
+  }
+});
+
 app.get('/api/ai/models/:provider', async (req, res) => {
   const parsed = AIProviderSchema.safeParse(req.params.provider);
   if (!parsed.success) {
@@ -134,12 +289,38 @@ app.get('/api/ai/models/:provider', async (req, res) => {
   res.json(result);
 });
 
+const FallbackTargetSchema = z.object({
+  provider: AIProviderSchema,
+  modelId: z.string().min(1).max(200),
+  modelName: z.string().max(240),
+});
+
 const ChatRequestSchema = z.object({
   provider: AIProviderSchema,
-  fallbackProvider: AIProviderSchema.nullable().optional(),
   model: z.string().min(1).max(200),
+  modelName: z.string().max(240).optional(),
   nvidiaBaseUrl: z.string().max(400).optional(),
   temperature: z.number().min(0).max(2).optional(),
+  params: z
+    .object({
+      temperature: z.number().min(0).max(2).optional(),
+      maxTokens: z.number().int().min(1).max(128_000).optional(),
+      topP: z.number().min(0).max(1).optional(),
+      reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+      stream: z.boolean().default(true),
+    })
+    .optional(),
+  fallbackConfig: z
+    .object({
+      enabled: z.boolean(),
+      first: FallbackTargetSchema.nullable(),
+      second: FallbackTargetSchema.nullable(),
+      onUnavailable: z.boolean(),
+      onRateLimit: z.boolean(),
+      onServerError: z.boolean(),
+    })
+    .nullable()
+    .optional(),
   messages: z
     .array(
       z.object({
@@ -148,7 +329,7 @@ const ChatRequestSchema = z.object({
       }),
     )
     .min(1)
-    .max(60),
+    .max(80),
 });
 
 app.post('/api/ai/chat', async (req, res) => {
@@ -160,10 +341,12 @@ app.post('/api/ai/chat', async (req, res) => {
   try {
     await streamChatCompletion({
       provider: parsed.data.provider,
-      fallbackProvider: parsed.data.fallbackProvider ?? null,
       model: parsed.data.model,
+      modelName: parsed.data.modelName,
       nvidiaBaseUrl: parsed.data.nvidiaBaseUrl,
       temperature: parsed.data.temperature,
+      params: parsed.data.params,
+      fallbackConfig: parsed.data.fallbackConfig ?? null,
       messages: parsed.data.messages,
       res,
     });
@@ -178,7 +361,7 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 });
 
-// ElevenLabs voice routes
+// ElevenLabs voice catalogue & streaming synthesis routes
 app.get('/api/voice/voices', async (_req, res) => {
   try {
     const result = await listElevenLabsVoices();
@@ -186,7 +369,32 @@ app.get('/api/voice/voices', async (_req, res) => {
   } catch (err) {
     res.status(502).json({
       voices: [],
+      configured: true,
+      fetchedAt: new Date().toISOString(),
       error: err instanceof Error ? err.message.slice(0, 200) : 'Unable to fetch voices.',
+    });
+  }
+});
+
+app.get('/api/voice/shared', async (req, res) => {
+  try {
+    const q = (key: string) => (typeof req.query[key] === 'string' ? (req.query[key] as string) : undefined);
+    const pageSizeRaw = Number(req.query.pageSize);
+    const result = await listSharedElevenLabsVoices({
+      search: q('search'),
+      language: q('language'),
+      gender: q('gender'),
+      accent: q('accent'),
+      category: q('category'),
+      pageSize: Number.isFinite(pageSizeRaw) ? pageSizeRaw : 50,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({
+      voices: [],
+      configured: true,
+      fetchedAt: new Date().toISOString(),
+      error: err instanceof Error ? err.message.slice(0, 200) : 'Unable to fetch shared voice library.',
     });
   }
 });
@@ -199,9 +407,99 @@ const SpeakSchema = z.object({
   similarityBoost: z.number().min(0).max(1).optional(),
   style: z.number().min(0).max(1).optional(),
   speed: z.number().min(0.7).max(1.2).optional(),
+  speakerBoost: z.boolean().optional(),
   outputFormat: z.string().max(60).optional(),
   emotion: z.string().max(40).optional(),
+  stream: z.boolean().optional(),
+  timeoutMs: z.number().min(10_000).max(60_000).optional(),
+  requestId: z.string().max(80).optional(),
+  sessionId: z.string().max(80).optional(),
 });
+
+async function handleVoiceSynthesis(
+  req: express.Request,
+  res: express.Response,
+  payload: z.infer<typeof SpeakSchema>,
+) {
+  const abortCtrl = new AbortController();
+  // IMPORTANT: Listen on `res` (NOT `req`)! In Node.js 18+, `req.on('close')`
+  // fires as soon as the POST body finishes reading, which prematurely aborts
+  // valid TTS requests before ElevenLabs responds.
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      abortCtrl.abort();
+    }
+  };
+  res.on('close', onResClose);
+
+  if (payload.requestId) res.setHeader('X-Voice-Request-Id', payload.requestId);
+  if (payload.sessionId) res.setHeader('X-Voice-Session-Id', payload.sessionId);
+
+  try {
+    const out = await openElevenLabsSpeechStream({
+      text: payload.text,
+      voiceId: payload.voiceId,
+      modelId: payload.modelId ?? 'eleven_multilingual_v2',
+      stability: payload.stability ?? 0.62,
+      similarityBoost: payload.similarityBoost ?? 0.78,
+      style: payload.style ?? 0.25,
+      speed: payload.speed ?? 0.98,
+      speakerBoost: payload.speakerBoost ?? true,
+      outputFormat: payload.outputFormat ?? 'mp3_44100_128',
+      emotion: payload.emotion as EmotionId | undefined,
+      stream: payload.stream !== false,
+      timeoutMs: payload.timeoutMs,
+      signal: abortCtrl.signal,
+    });
+    if (!out.ok) {
+      if (!res.headersSent) {
+        res.status(out.status).json({
+          error: out.error,
+          code: out.code,
+          requestId: payload.requestId,
+          sessionId: payload.sessionId,
+        });
+      }
+      return;
+    }
+
+    res.setHeader('Content-Type', out.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Voice-Stream', out.streaming ? '1' : '0');
+
+    const body = out.response.body;
+    if (body && typeof body.getReader === 'function') {
+      const reader = body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || abortCtrl.signal.aborted) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!res.writableEnded) res.end();
+    } else {
+      const buf = Buffer.from(await out.response.arrayBuffer());
+      if (!res.writableEnded) res.send(buf);
+    }
+  } catch (err) {
+    if (!res.headersSent && !abortCtrl.signal.aborted) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message.slice(0, 200) : 'Voice synthesis failed.',
+        requestId: payload.requestId,
+        sessionId: payload.sessionId,
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  } finally {
+    res.off('close', onResClose);
+  }
+}
 
 app.post('/api/voice/speak', async (req, res) => {
   const parsed = SpeakSchema.safeParse(req.body);
@@ -209,30 +507,40 @@ app.post('/api/voice/speak', async (req, res) => {
     res.status(400).json({ error: 'Invalid voice synthesis request.' });
     return;
   }
-  try {
-    const out = await synthesizeElevenLabsSpeech({
-      text: parsed.data.text,
-      voiceId: parsed.data.voiceId,
-      modelId: parsed.data.modelId ?? 'eleven_multilingual_v2',
-      stability: parsed.data.stability ?? 0.62,
-      similarityBoost: parsed.data.similarityBoost ?? 0.78,
-      style: parsed.data.style ?? 0.25,
-      speed: parsed.data.speed ?? 0.98,
-      outputFormat: parsed.data.outputFormat ?? 'mp3_44100_128',
-      emotion: parsed.data.emotion as EmotionId | undefined,
-    });
-    if (!out.ok) {
-      res.status(out.status).json({ error: out.error });
-      return;
-    }
-    res.setHeader('Content-Type', out.contentType);
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(out.audioBuffer);
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message.slice(0, 200) : 'Voice synthesis failed.',
-    });
+  await handleVoiceSynthesis(req, res, parsed.data);
+});
+
+const PreviewSchema = z.object({
+  voiceId: z.string().min(1).max(120),
+  modelId: z.string().min(1).max(120).optional(),
+  stability: z.number().min(0).max(1).optional(),
+  similarityBoost: z.number().min(0).max(1).optional(),
+  style: z.number().min(0).max(1).optional(),
+  speed: z.number().min(0.7).max(1.2).optional(),
+  speakerBoost: z.boolean().optional(),
+  previewUrl: z.string().url().optional(),
+  requestId: z.string().max(80).optional(),
+});
+
+app.post('/api/voice/preview', async (req, res) => {
+  const parsed = PreviewSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid voice preview request.' });
+    return;
   }
+  await handleVoiceSynthesis(req, res, {
+    text: VISION_PREVIEW_SAMPLE_PHRASE,
+    voiceId: parsed.data.voiceId,
+    modelId: parsed.data.modelId ?? 'eleven_multilingual_v2',
+    stability: parsed.data.stability ?? 0.62,
+    similarityBoost: parsed.data.similarityBoost ?? 0.78,
+    style: parsed.data.style ?? 0.25,
+    speed: parsed.data.speed ?? 0.98,
+    speakerBoost: parsed.data.speakerBoost ?? true,
+    outputFormat: 'mp3_44100_128',
+    stream: true,
+    requestId: parsed.data.requestId,
+  });
 });
 
 // Neon PostgreSQL persistence routes
@@ -340,19 +648,174 @@ app.post('/api/browser/fetch', async (req, res) => {
 
 app.get('/api/browser/search', async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const verticalParsed = SearchVerticalSchema.safeParse(req.query.vertical ?? 'all');
+  const vertical: SearchVertical = verticalParsed.success ? verticalParsed.data : 'all';
+
   if (!query || query.length > 400) {
     res.status(400).json({ error: 'Search query is required.' });
     return;
   }
   try {
-    const results = await searchWebDuckDuckGo(query);
-    res.json({ query, results });
+    const payload = await searchWebMulti(query, vertical);
+    res.json(payload);
   } catch (err) {
     res.status(502).json({
       query,
+      vertical,
       results: [],
       error: err instanceof Error ? err.message.slice(0, 200) : 'Live search failed.',
     });
+  }
+});
+
+app.get('/api/browser/suggest', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (!query || query.length < 2 || query.length > 160) {
+    res.json({ query, suggestions: [] });
+    return;
+  }
+  const suggestions = await getSearchSuggestions(query);
+  res.json({ query, suggestions });
+});
+
+const AISearchSchema = z.object({
+  query: z.string().min(1).max(400),
+  vertical: SearchVerticalSchema.optional(),
+  followUpInstruction: z.string().max(600).optional(),
+  priorContext: z.string().max(3000).optional(),
+  provider: AIProviderSchema,
+  fallbackProvider: AIProviderSchema.nullable().optional(),
+  model: z.string().min(1).max(200),
+  nvidiaBaseUrl: z.string().max(400).optional(),
+  language: z.string().max(20).optional(),
+});
+
+app.post('/api/ai/search', async (req, res) => {
+  const parsed = AISearchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid AI search request.' });
+    return;
+  }
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  try {
+    const result = await runAISearch({
+      ...parsed.data,
+      fallbackProvider: parsed.data.fallbackProvider ?? null,
+      signal: ac.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const status = (err as Error & { statusCode?: number }).statusCode || 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message.slice(0, 260) : 'AI search failed.',
+    });
+  }
+});
+
+const PageAskSchema = z.object({
+  action: z.enum([
+    'summarize',
+    'simplify',
+    'facts',
+    'arguments',
+    'statistics',
+    'compare',
+    'credibility',
+    'paragraph',
+    'custom',
+  ]),
+  question: z.string().max(1000).optional(),
+  selectedParagraph: z.string().max(4000).optional(),
+  pageUrl: z.string().min(1).max(2048),
+  pageTitle: z.string().max(400).optional(),
+  pageText: z.string().max(20_000).optional(),
+  compareContext: z.string().max(6000).optional(),
+  provider: AIProviderSchema,
+  fallbackProvider: AIProviderSchema.nullable().optional(),
+  model: z.string().min(1).max(200),
+  nvidiaBaseUrl: z.string().max(400).optional(),
+  language: z.string().max(20).optional(),
+});
+
+app.post('/api/ai/page-ask', async (req, res) => {
+  const parsed = PageAskSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid page analysis request.' });
+    return;
+  }
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  try {
+    const result = await askAboutPage({
+      ...parsed.data,
+      fallbackProvider: parsed.data.fallbackProvider ?? null,
+      signal: ac.signal,
+    });
+    res.json(result);
+  } catch (err) {
+    const status = (err as Error & { statusCode?: number }).statusCode || 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message.slice(0, 260) : 'Unable to analyze this page.',
+    });
+  }
+});
+
+const DeepResearchSchema = z.object({
+  objective: z.string().min(3).max(600),
+  priorContext: z.string().max(2000).optional(),
+  provider: AIProviderSchema,
+  fallbackProvider: AIProviderSchema.nullable().optional(),
+  model: z.string().min(1).max(200),
+  nvidiaBaseUrl: z.string().max(400).optional(),
+  language: z.string().max(20).optional(),
+});
+
+app.post('/api/ai/research', async (req, res) => {
+  const parsed = DeepResearchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a clear research objective.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+
+  const sendEvent = (payload: Record<string, unknown>) => {
+    if (res.writableEnded || ac.signal.aborted) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    await runDeepResearch({
+      ...parsed.data,
+      fallbackProvider: parsed.data.fallbackProvider ?? null,
+      signal: ac.signal,
+      onEvent: sendEvent,
+    });
+    sendEvent({ type: 'done' });
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    if (ac.signal.aborted) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    sendEvent({
+      type: 'error',
+      error: err instanceof Error ? err.message.slice(0, 260) : 'Deep research failed.',
+    });
+    if (!res.writableEnded) res.end();
   }
 });
 

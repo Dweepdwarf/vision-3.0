@@ -510,3 +510,468 @@ export function smoothEmotionScalar(current: number, target: number, dt: number,
   const alpha = 1 - Math.exp(-Math.max(0.1, speed) * Math.max(0, dt));
   return current + (target - current) * alpha;
 }
+
+export interface EmotionPhysicalProfile {
+  shape: import('../types/vision').PhysicalShapeId;
+  secondaryShape: import('../types/vision').PhysicalShapeId;
+  secondaryShapeWeight: number; // 0..0.5
+  colorProfile: import('../types/vision').ColourProfileId;
+  orbitalTiltVariance: number; // 0..1.5
+  waveStructure: number; // 0.4..2.0
+  physicalStability: number; // 0.1..1.0
+  movementIntensity: number; // 0.2..2.2
+  dispersion: number; // 0..1
+  particleDensity: number; // 0.4..1.4
+}
+
+export const EMOTION_PHYSICAL_MODIFIERS: Record<EmotionId, EmotionPhysicalProfile> = {
+  happiness: {
+    shape: 'radiant',
+    secondaryShape: 'expanded',
+    secondaryShapeWeight: 0.28,
+    colorProfile: 'amber',
+    orbitalTiltVariance: 0.22,
+    waveStructure: 1.25,
+    physicalStability: 0.84,
+    movementIntensity: 1.22,
+    dispersion: 0.04,
+    particleDensity: 1.05,
+  },
+  sadness: {
+    shape: 'condensed',
+    secondaryShape: 'dispersed',
+    secondaryShapeWeight: 0.18,
+    colorProfile: 'blue',
+    orbitalTiltVariance: 0.12,
+    waveStructure: 0.55,
+    physicalStability: 0.72,
+    movementIntensity: 0.45,
+    dispersion: 0.08,
+    particleDensity: 0.88,
+  },
+  anger: {
+    shape: 'vortex',
+    secondaryShape: 'radiant',
+    secondaryShapeWeight: 0.35,
+    colorProfile: 'crimson',
+    orbitalTiltVariance: 0.78,
+    waveStructure: 1.75,
+    physicalStability: 0.38,
+    movementIntensity: 1.85,
+    dispersion: 0.16,
+    particleDensity: 1.08,
+  },
+  fear: {
+    shape: 'condensed',
+    secondaryShape: 'dispersed',
+    secondaryShapeWeight: 0.25,
+    colorProfile: 'purple',
+    orbitalTiltVariance: 0.85,
+    waveStructure: 1.35,
+    physicalStability: 0.28,
+    movementIntensity: 1.48,
+    dispersion: 0.18,
+    particleDensity: 0.86,
+  },
+  disgust: {
+    shape: 'dispersed',
+    secondaryShape: 'condensed',
+    secondaryShapeWeight: 0.22,
+    colorProfile: 'emerald',
+    orbitalTiltVariance: 0.65,
+    waveStructure: 0.9,
+    physicalStability: 0.5,
+    movementIntensity: 0.76,
+    dispersion: 0.14,
+    particleDensity: 0.85,
+  },
+  surprise: {
+    shape: 'radiant',
+    secondaryShape: 'expanded',
+    secondaryShapeWeight: 0.4,
+    colorProfile: 'ice_white',
+    orbitalTiltVariance: 0.62,
+    waveStructure: 1.85,
+    physicalStability: 0.45,
+    movementIntensity: 1.78,
+    dispersion: 0.22,
+    particleDensity: 1.0,
+  },
+  curiosity: {
+    shape: 'exploratory',
+    secondaryShape: 'expanded',
+    secondaryShapeWeight: 0.24,
+    colorProfile: 'purple',
+    orbitalTiltVariance: 0.48,
+    waveStructure: 1.28,
+    physicalStability: 0.76,
+    movementIntensity: 1.18,
+    dispersion: 0.06,
+    particleDensity: 1.0,
+  },
+  excitement: {
+    shape: 'radiant',
+    secondaryShape: 'vortex',
+    secondaryShapeWeight: 0.3,
+    colorProfile: 'violet_plasma',
+    orbitalTiltVariance: 0.42,
+    waveStructure: 1.65,
+    physicalStability: 0.62,
+    movementIntensity: 1.72,
+    dispersion: 0.08,
+    particleDensity: 1.12,
+  },
+  amusement: {
+    shape: 'exploratory',
+    secondaryShape: 'radiant',
+    secondaryShapeWeight: 0.22,
+    colorProfile: 'amber',
+    orbitalTiltVariance: 0.36,
+    waveStructure: 1.32,
+    physicalStability: 0.78,
+    movementIntensity: 1.3,
+    dispersion: 0.03,
+    particleDensity: 1.0,
+  },
+  empathy: {
+    shape: 'expanded',
+    secondaryShape: 'atomic_core',
+    secondaryShapeWeight: 0.38,
+    colorProfile: 'emerald',
+    orbitalTiltVariance: 0.14,
+    waveStructure: 0.85,
+    physicalStability: 0.92,
+    movementIntensity: 0.68,
+    dispersion: 0.0,
+    particleDensity: 1.04,
+  },
+  confidence: {
+    shape: 'atomic_core',
+    secondaryShape: 'radiant',
+    secondaryShapeWeight: 0.16,
+    colorProfile: 'blue',
+    orbitalTiltVariance: 0.08,
+    waveStructure: 0.95,
+    physicalStability: 0.96,
+    movementIntensity: 0.98,
+    dispersion: 0.0,
+    particleDensity: 1.1,
+  },
+  calmness: {
+    shape: 'atomic_core',
+    secondaryShape: 'expanded',
+    secondaryShapeWeight: 0.18,
+    colorProfile: 'blue',
+    orbitalTiltVariance: 0.06,
+    waveStructure: 0.65,
+    physicalStability: 0.97,
+    movementIntensity: 0.56,
+    dispersion: 0.0,
+    particleDensity: 1.0,
+  },
+  confusion: {
+    shape: 'exploratory',
+    secondaryShape: 'dispersed',
+    secondaryShapeWeight: 0.32,
+    colorProfile: 'amber',
+    orbitalTiltVariance: 0.74,
+    waveStructure: 1.42,
+    physicalStability: 0.38,
+    movementIntensity: 1.08,
+    dispersion: 0.17,
+    particleDensity: 0.92,
+  },
+  frustration: {
+    shape: 'vortex',
+    secondaryShape: 'condensed',
+    secondaryShapeWeight: 0.28,
+    colorProfile: 'crimson',
+    orbitalTiltVariance: 0.7,
+    waveStructure: 1.55,
+    physicalStability: 0.42,
+    movementIntensity: 1.6,
+    dispersion: 0.14,
+    particleDensity: 0.96,
+  },
+  focus: {
+    shape: 'condensed',
+    secondaryShape: 'atomic_core',
+    secondaryShapeWeight: 0.34,
+    colorProfile: 'ice_white',
+    orbitalTiltVariance: 0.05,
+    waveStructure: 0.6,
+    physicalStability: 0.98,
+    movementIntensity: 0.74,
+    dispersion: 0.0,
+    particleDensity: 1.18,
+  },
+  determination: {
+    shape: 'condensed',
+    secondaryShape: 'vortex',
+    secondaryShapeWeight: 0.26,
+    colorProfile: 'crimson',
+    orbitalTiltVariance: 0.18,
+    waveStructure: 1.18,
+    physicalStability: 0.9,
+    movementIntensity: 1.38,
+    dispersion: 0.0,
+    particleDensity: 1.15,
+  },
+  thinking: {
+    shape: 'vortex',
+    secondaryShape: 'reconstruction',
+    secondaryShapeWeight: 0.32,
+    colorProfile: 'violet_blue',
+    orbitalTiltVariance: 0.34,
+    waveStructure: 1.18,
+    physicalStability: 0.78,
+    movementIntensity: 1.24,
+    dispersion: 0.09,
+    particleDensity: 1.04,
+  },
+  concern: {
+    shape: 'condensed',
+    secondaryShape: 'atomic_core',
+    secondaryShapeWeight: 0.28,
+    colorProfile: 'amber',
+    orbitalTiltVariance: 0.26,
+    waveStructure: 0.96,
+    physicalStability: 0.72,
+    movementIntensity: 0.8,
+    dispersion: 0.05,
+    particleDensity: 0.98,
+  },
+  sleepiness: {
+    shape: 'dispersed',
+    secondaryShape: 'expanded',
+    secondaryShapeWeight: 0.25,
+    colorProfile: 'violet_blue',
+    orbitalTiltVariance: 0.12,
+    waveStructure: 0.42,
+    physicalStability: 0.6,
+    movementIntensity: 0.26,
+    dispersion: 0.28,
+    particleDensity: 0.72,
+  },
+  pride: {
+    shape: 'radiant',
+    secondaryShape: 'atomic_core',
+    secondaryShapeWeight: 0.3,
+    colorProfile: 'amber',
+    orbitalTiltVariance: 0.14,
+    waveStructure: 1.15,
+    physicalStability: 0.92,
+    movementIntensity: 0.92,
+    dispersion: 0.0,
+    particleDensity: 1.12,
+  },
+  playfulness: {
+    shape: 'exploratory',
+    secondaryShape: 'vortex',
+    secondaryShapeWeight: 0.24,
+    colorProfile: 'violet_plasma',
+    orbitalTiltVariance: 0.56,
+    waveStructure: 1.44,
+    physicalStability: 0.68,
+    movementIntensity: 1.54,
+    dispersion: 0.06,
+    particleDensity: 1.04,
+  },
+  analytical: {
+    shape: 'reconstruction',
+    secondaryShape: 'atomic_core',
+    secondaryShapeWeight: 0.38,
+    colorProfile: 'cyan',
+    orbitalTiltVariance: 0.08,
+    waveStructure: 0.78,
+    physicalStability: 0.96,
+    movementIntensity: 0.9,
+    dispersion: 0.0,
+    particleDensity: 1.12,
+  },
+};
+
+export interface BlendedEmotionVisuals {
+  primaryEmotion: EmotionId;
+  secondaryEmotion: EmotionId | null;
+  weights: import('../types/vision').EmotionWeight[];
+  brightness: number;
+  velocity: number;
+  orbitalSpeed: number;
+  orbitalTiltVariance: number;
+  waveAmplitude: number;
+  waveSpeed: number;
+  waveStructure: number;
+  glow: number;
+  density: number;
+  dispersion: number;
+  reconstructionRate: number;
+  physicalStability: number;
+  movementIntensity: number;
+  shapeScores: Record<import('../types/vision').PhysicalShapeId, number>;
+  dominantShape: import('../types/vision').PhysicalShapeId;
+  dominantColorProfile: import('../types/vision').ColourProfileId;
+  primaryColor: string;
+  secondaryColor: string;
+  waveColor: string;
+}
+
+/**
+ * Combines multiple weighted emotions into one coherent physical visual profile
+ * (e.g. curious + analytical, excited + confident, calm + empathetic).
+ */
+export function blendEmotionPhysicalProfiles(
+  emotions: Array<{ id: EmotionId; weight: number }>,
+  customOverrides?: Partial<Record<EmotionId, Partial<EmotionVisualMapping>>>,
+): BlendedEmotionVisuals {
+  const valid = emotions
+    .filter((e) => e.id in EMOTION_MAPPINGS && Number.isFinite(e.weight) && e.weight > 0.001)
+    .sort((a, b) => b.weight - a.weight);
+
+  const normalized: Array<{ id: EmotionId; weight: number }> =
+    valid.length > 0 ? valid : [{ id: 'confidence', weight: 1 }];
+
+  const total = normalized.reduce((acc, e) => acc + e.weight, 0) || 1;
+  const weights = normalized.map((e) => ({ id: e.id, weight: e.weight / total }));
+
+  const shapeScores: Record<import('../types/vision').PhysicalShapeId, number> = {
+    atomic_core: 0,
+    expanded: 0,
+    condensed: 0,
+    vortex: 0,
+    radiant: 0,
+    exploratory: 0,
+    dispersed: 0,
+    reconstruction: 0,
+  };
+
+  let brightness = 0;
+  let velocity = 0;
+  let orbitalSpeed = 0;
+  let orbitalTiltVariance = 0;
+  let waveAmplitude = 0;
+  let waveSpeed = 0;
+  let waveStructure = 0;
+  let glow = 0;
+  let density = 0;
+  let dispersion = 0;
+  let reconstructionRate = 0;
+  let physicalStability = 0;
+  let movementIntensity = 0;
+
+  let pr = 0;
+  let pg = 0;
+  let pb = 0;
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  let wr = 0;
+  let wg = 0;
+  let wb = 0;
+
+  const parseRgb = (hex: string): [number, number, number] => {
+    const clean = hex.trim().replace(/^#/, '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [59, 130, 246];
+    const n = parseInt(clean, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const toHex = (r: number, g: number, b: number) =>
+    `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+
+  for (const item of weights) {
+    const m = resolveEmotionMapping(item.id, customOverrides);
+    const p = EMOTION_PHYSICAL_MODIFIERS[item.id] ?? EMOTION_PHYSICAL_MODIFIERS.confidence;
+    const w = item.weight;
+
+    brightness += m.brightness * w;
+    velocity += m.velocity * w;
+    orbitalSpeed += m.orbitalSpeed * w;
+    orbitalTiltVariance += p.orbitalTiltVariance * w;
+    waveAmplitude += m.waveAmplitude * w;
+    waveSpeed += m.waveSpeed * w;
+    waveStructure += p.waveStructure * w;
+    glow += m.glow * w;
+    density += ((m.density + p.particleDensity) * 0.5) * w;
+    dispersion += Math.max(m.disintegrationBias, p.dispersion) * w;
+    reconstructionRate += m.reconstructionRate * w;
+    physicalStability += p.physicalStability * w;
+    movementIntensity += p.movementIntensity * w;
+
+    shapeScores[p.shape] += w * (1 - p.secondaryShapeWeight);
+    shapeScores[p.secondaryShape] += w * p.secondaryShapeWeight;
+
+    const [pR, pG, pB] = parseRgb(m.primaryColor);
+    const [sR, sG, sB] = parseRgb(m.secondaryColor);
+    const [wR, wG, wB] = parseRgb(m.waveColor);
+    pr += pR * w;
+    pg += pG * w;
+    pb += pB * w;
+    sr += sR * w;
+    sg += sG * w;
+    sb += sB * w;
+    wr += wR * w;
+    wg += wG * w;
+    wb += wB * w;
+  }
+
+  let dominantShape: import('../types/vision').PhysicalShapeId = 'atomic_core';
+  let bestScore = -1;
+  (Object.keys(shapeScores) as Array<import('../types/vision').PhysicalShapeId>).forEach((s) => {
+    if (shapeScores[s] > bestScore) {
+      bestScore = shapeScores[s];
+      dominantShape = s;
+    }
+  });
+
+  const primaryEmotion = weights[0].id;
+  const secondaryEmotion = weights[1]?.id ?? null;
+
+  return {
+    primaryEmotion,
+    secondaryEmotion,
+    weights,
+    brightness,
+    velocity,
+    orbitalSpeed,
+    orbitalTiltVariance,
+    waveAmplitude,
+    waveSpeed,
+    waveStructure,
+    glow,
+    density,
+    dispersion,
+    reconstructionRate,
+    physicalStability,
+    movementIntensity,
+    shapeScores,
+    dominantShape,
+    dominantColorProfile: EMOTION_PHYSICAL_MODIFIERS[primaryEmotion].colorProfile,
+    primaryColor: toHex(pr, pg, pb),
+    secondaryColor: toHex(sr, sg, sb),
+    waveColor: toHex(wr, wg, wb),
+  };
+}
+
+/**
+ * Detects weighted emotional blends from text (e.g. curious + analytical).
+ */
+export function detectBlendedEmotionsFromText(text: string): import('../types/vision').EmotionWeight[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [{ id: 'calmness', weight: 1 }];
+  const hits: EmotionId[] = [];
+  for (const entry of KEYWORD_EMOTIONS) {
+    if (entry.patterns.some((rx) => rx.test(cleaned))) {
+      hits.push(entry.emotion);
+    }
+  }
+  if (hits.length === 0) {
+    return [{ id: detectEmotionFromText(cleaned), weight: 1 }];
+  }
+  if (hits.length === 1) {
+    return [{ id: hits[0], weight: 1 }];
+  }
+  return [
+    { id: hits[0], weight: 0.65 },
+    { id: hits[1], weight: 0.35 },
+  ];
+}

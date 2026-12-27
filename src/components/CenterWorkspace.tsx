@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import {
+  Captions,
   ChevronDown,
   Expand,
   FileText,
   MessageSquare,
   Mic,
+  MicOff,
   Minimize2,
   Moon,
   Paperclip,
@@ -13,25 +15,44 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Sun,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
   AIProviderId,
+  AudioMetricsFrame,
+  CaptionSettings,
   ChatAttachment,
   ChatMessage,
+  ColourProfileId,
   DisintegrationMode,
   EmotionId,
   EngineTelemetry,
+  HomeShortcutSlot,
+  LiveCaptionState,
+  ModelCatalogResponse,
   OperationalState,
+  PhysicalShapeId,
+  VoiceMode,
+  VoiceSessionState,
   WorkspaceMode,
 } from '../types/vision';
 import type { AtomicEngineState } from '../engine/AtomicParticleEngine';
+import type { VISIONIdentityController } from '../engine/VISIONIdentityController';
 import { EMOTION_LIST, OPERATIONAL_STATE_LABELS } from '../engine/emotionEngine';
-import { COLOR_PRESET_LIST } from '../engine/colorEngine';
+import { COLOUR_EXPRESSION_EIGHT, COLOUR_PROFILES, COLOR_PRESET_LIST } from '../engine/colorEngine';
+import { PHYSICAL_SHAPES, PHYSICAL_SHAPE_LIST } from '../engine/ShapeTransformationEngine';
+import { MORPH_SHAPE_LIST, type MorphShapeId } from '../engine/morphology';
+import type { AtomicParticleEngine } from '../engine/AtomicParticleEngine';
+import { formatUsdCost } from '../utils/modelCatalog';
 import { AtomicSphereCanvas } from './AtomicSphereCanvas';
 import { LivingEnergyWaves } from './LivingEnergyWaves';
 import { VisionLogo } from './VisionLogo';
+import { ShortcutIcon } from './settings/ShortcutIcon';
+import { HomeModelPicker } from './HomeModelPicker';
+import { LiveCaptionOverlay } from './LiveCaptionOverlay';
 
 interface CenterWorkspaceProps {
   engineState: AtomicEngineState;
@@ -39,6 +60,7 @@ interface CenterWorkspaceProps {
   onTelemetry?: (t: EngineTelemetry) => void;
   aiOnline: boolean;
   onOpenSecrets: () => void;
+  onOpenAISettings: () => void;
   workspaceMode: WorkspaceMode;
   onChangeMode: (mode: WorkspaceMode) => void;
   messages: ChatMessage[];
@@ -46,26 +68,59 @@ interface CenterWorkspaceProps {
   inputValue: string;
   onInputChange: (val: string) => void;
   onSend: () => void;
+  onCancelStream: () => void;
+  onRetryMessage: (assistantMsgId: string) => void;
   attachments: ChatAttachment[];
   onAddAttachment: (att: ChatAttachment) => void;
   onRemoveAttachment: (id: string) => void;
   activeProvider: AIProviderId;
   activeModel: string;
-  onSelectProviderModel: (provider: AIProviderId, model: string) => void;
+  activeModelName: string;
+  isPrimaryActive: boolean;
+  shortcuts: HomeShortcutSlot[];
+  onSelectShortcut: (slot: HomeShortcutSlot) => void;
+  onSelectProviderModel: (provider: AIProviderId, model: string, modelName?: string) => void;
   availableModels: Array<{ provider: AIProviderId; model: string; label: string }>;
+  openrouterCatalog: ModelCatalogResponse | null;
+  nvidiaCatalog: ModelCatalogResponse | null;
+  catalogLoading: Record<AIProviderId, boolean>;
+  onRefreshCatalog: (provider: AIProviderId, force?: boolean) => void;
+  favourites: string[];
+  onToggleFavourite: (key: string) => void;
   isListening: boolean;
+  voiceSessionState: VoiceSessionState;
+  voiceMode: VoiceMode;
+  wakeWordEnabled: boolean;
+  wakePhrase: string;
+  voiceMuted: boolean;
+  voiceError: string | null;
+  micLabel: string;
   onToggleVoice: () => void;
+  onToggleMute: () => void;
+  onStopSpeaking: () => void;
+  onOpenVoiceSettings: () => void;
+  sampleAudio?: () => Readonly<AudioMetricsFrame>;
+  identityController?: VISIONIdentityController;
   onQuickAction: (action: 'search_google' | 'open_instagram' | 'research' | 'summarize') => void;
   onChangeOperationalState: (s: OperationalState) => void;
   onChangeDisintegration: (d: DisintegrationMode) => void;
   onSelectManualEmotion: (e: EmotionId | null) => void;
   onSelectColorPreset: (id: (typeof COLOR_PRESET_LIST)[number]['id']) => void;
+  onSelectShape?: (shape: PhysicalShapeId) => void;
+  onMorphToShape?: (shape: MorphShapeId) => void;
+  onEngineReady?: (engine: AtomicParticleEngine | null) => void;
+  onSelectColourProfile?: (profile: ColourProfileId) => void;
+  onResetOriginalForm?: () => void;
   resetSignal: number;
   onResetCamera: () => void;
   onSpeakMessage: (msg: ChatMessage) => void;
   backgroundStyle: 'matte_black' | 'deep_navy' | 'obsidian_radial';
   showThread: boolean;
   onToggleThread: () => void;
+  liveCaption: LiveCaptionState;
+  captionSettings: CaptionSettings;
+  onCycleCaptionMode: () => void;
+  onRetryLastSpeech: () => void;
 }
 
 function GoogleIcon() {
@@ -118,6 +173,7 @@ export function CenterWorkspace({
   onTelemetry,
   aiOnline,
   onOpenSecrets,
+  onOpenAISettings,
   workspaceMode,
   onChangeMode,
   messages,
@@ -125,29 +181,63 @@ export function CenterWorkspace({
   inputValue,
   onInputChange,
   onSend,
+  onCancelStream,
+  onRetryMessage,
   attachments,
   onAddAttachment,
   onRemoveAttachment,
   activeProvider,
   activeModel,
+  activeModelName,
+  isPrimaryActive,
+  shortcuts,
+  onSelectShortcut,
   onSelectProviderModel,
-  availableModels,
+  availableModels: _availableModels,
+  openrouterCatalog,
+  nvidiaCatalog,
+  catalogLoading,
+  onRefreshCatalog,
+  favourites,
+  onToggleFavourite,
   isListening,
+  voiceSessionState,
+  voiceMode,
+  wakeWordEnabled,
+  wakePhrase,
+  voiceMuted,
+  voiceError,
+  micLabel,
   onToggleVoice,
+  onToggleMute,
+  onStopSpeaking,
+  onOpenVoiceSettings,
+  sampleAudio,
+  identityController,
   onQuickAction,
   onChangeOperationalState,
   onChangeDisintegration,
   onSelectManualEmotion,
   onSelectColorPreset,
+  onSelectShape,
+  onMorphToShape,
+  onEngineReady,
+  onSelectColourProfile,
+  onResetOriginalForm,
   resetSignal,
   onResetCamera,
   onSpeakMessage,
   backgroundStyle,
   showThread,
   onToggleThread,
+  liveCaption,
+  captionSettings,
+  onCycleCaptionMode,
+  onRetryLastSpeech,
 }: CenterWorkspaceProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const bgClass =
     backgroundStyle === 'matte_black'
@@ -209,16 +299,22 @@ export function CenterWorkspace({
           qualityPreset={engineState.particleEngine.qualityPreset}
           onTelemetry={onTelemetry}
           resetSignal={resetSignal}
+          sampleAudio={sampleAudio}
+          identityController={identityController}
+          onEngineReady={onEngineReady}
         />
       </div>
 
       {/* Living, audio- and pointer-reactive electric-blue silk energy waves at bottom */}
       <LivingEnergyWaves
         operationalState={engineState.operationalState}
+        voiceSessionState={voiceSessionState}
         disintegrationMode={engineState.disintegrationMode}
         audioEnergy={engineState.audioEnergy}
         audioBass={engineState.audioBass}
         audioMid={engineState.audioMid}
+        sampleAudio={sampleAudio}
+        audioAnimation={engineState.audioAnimation}
         colorMain={engineState.appearance.palette.mainParticles}
         colorOrbital={engineState.appearance.palette.orbitalTrails}
         colorWave={engineState.appearance.palette.energyWaves}
@@ -240,6 +336,20 @@ export function CenterWorkspace({
             {showThread ? 'Sphere' : `Chat (${messages.length})`}
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onCycleCaptionMode}
+          aria-label={`Live captions mode: ${captionSettings.mode}`}
+          title={`Captions: ${captionSettings.mode} (click to cycle)`}
+          className={`pointer-events-auto flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+            captionSettings.enabled && captionSettings.mode !== 'hidden'
+              ? 'border-sky-400/35 bg-sky-500/14 text-sky-200 hover:border-sky-400/55'
+              : 'border-slate-500/20 bg-[#070c18]/90 text-slate-500 hover:text-slate-200'
+          }`}
+        >
+          <Captions className="h-3.5 w-3.5" />
+        </button>
 
         <button
           type="button"
@@ -368,28 +478,148 @@ export function CenterWorkspace({
             </select>
           </label>
 
-          <div className="flex items-center justify-between pt-0.5">
-            <div className="flex items-center gap-1.5">
-              {COLOR_PRESET_LIST.slice(0, 7).map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.name}
-                  aria-label={`Color preset ${preset.name}`}
-                  onClick={() => onSelectColorPreset(preset.id)}
-                  className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
-                    engineState.appearance.preset === preset.id
-                      ? 'border-white scale-110'
-                      : 'border-white/20'
-                  }`}
-                  style={{ backgroundColor: preset.swatch }}
-                />
-              ))}
-            </div>
-            {telemetry && (
-              <span className="font-mono-tabular text-[10px] text-slate-500">
-                {telemetry.activeParticles.toLocaleString()} pts
+          {onMorphToShape && (
+            <label className="block space-y-1 text-[11px]">
+              <span className="text-slate-500">Morph body</span>
+              <select
+                value={telemetry?.morphShape ?? 'atomic_sphere'}
+                onChange={(e) => onMorphToShape(e.target.value as MorphShapeId)}
+                aria-label="Morph body shape"
+                className="w-full rounded-md border border-slate-500/20 bg-[#0b1222] px-2 py-1.5 text-slate-200 outline-none"
+              >
+                {MORPH_SHAPE_LIST.filter((s) => s.id !== 'custom').map((sh) => (
+                  <option key={sh.id} value={sh.id}>
+                    {sh.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {onSelectShape && (
+            <label className="block space-y-1 text-[11px]">
+              <span className="text-slate-500">Atomic energy state</span>
+              <select
+                value={telemetry?.activeShape ?? identityController?.getCurrentState().activeShape ?? 'atomic_core'}
+                onChange={(e) => onSelectShape(e.target.value as PhysicalShapeId)}
+                aria-label="Physical form"
+                className="w-full rounded-md border border-slate-500/20 bg-[#0b1222] px-2 py-1.5 text-slate-200 outline-none"
+              >
+                {PHYSICAL_SHAPE_LIST.map((sh) => (
+                  <option key={sh.id} value={sh.id}>
+                    {sh.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="space-y-1.5 pt-0.5">
+            <div className="flex items-center justify-between text-[10.5px] text-slate-500">
+              <span>Colour profile</span>
+              <span className="text-slate-400">
+                {COLOUR_PROFILES[telemetry?.colorProfile ?? 'violet_blue']?.label ?? 'VISION'}
               </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {onSelectColourProfile ? (
+                  <>
+                    <button
+                      type="button"
+                      title={COLOUR_PROFILES.violet_blue.label}
+                      aria-label="Colour profile VISION Blue-Violet"
+                      onClick={() => onSelectColourProfile('violet_blue')}
+                      className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                        (telemetry?.colorProfile ?? 'violet_blue') === 'violet_blue'
+                          ? 'border-white scale-110'
+                          : 'border-white/20'
+                      }`}
+                      style={{
+                        background: `linear-gradient(135deg, ${COLOUR_PROFILES.violet_blue.primaryColor}, ${COLOUR_PROFILES.violet_blue.secondaryColor})`,
+                      }}
+                    />
+                    {COLOUR_EXPRESSION_EIGHT.map((prof) => (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        title={`${prof.label} — ${prof.meaning}`}
+                        aria-label={`Colour profile ${prof.label}`}
+                        onClick={() => onSelectColourProfile(prof.id)}
+                        className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                          telemetry?.colorProfile === prof.id
+                            ? 'border-white scale-110'
+                            : 'border-white/20'
+                        }`}
+                        style={{
+                          background: `linear-gradient(135deg, ${prof.primaryColor}, ${prof.secondaryColor})`,
+                        }}
+                      />
+                    ))}
+                  </>
+                ) : (
+                  COLOR_PRESET_LIST.slice(0, 7).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.name}
+                      aria-label={`Color preset ${preset.name}`}
+                      onClick={() => onSelectColorPreset(preset.id)}
+                      className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                        engineState.appearance.preset === preset.id
+                          ? 'border-white scale-110'
+                          : 'border-white/20'
+                      }`}
+                      style={{ backgroundColor: preset.swatch }}
+                    />
+                  ))
+                )}
+              </div>
+              {telemetry && (
+                <span className="font-mono-tabular text-[10px] text-slate-500">
+                  {telemetry.activeParticles.toLocaleString()} pts
+                </span>
+              )}
+            </div>
+          </div>
+
+          {telemetry?.universeMetrics && (
+            <div className="rounded-md border border-slate-500/15 bg-[#080e1c]/80 px-2 py-1.5 font-mono-tabular text-[10px] text-slate-400">
+              <div className="flex items-center justify-between">
+                <span>Universe capacity</span>
+                <span className="text-slate-300">
+                  {(telemetry.universeMetrics.universeCapacity / 1_000_000_000).toFixed(0)}B slots
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Rendered / resident</span>
+                <span className="text-blue-300">
+                  {telemetry.universeMetrics.renderedThisFrame.toLocaleString()} / {telemetry.universeMetrics.residentGpuParticles.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Backend · VRAM est</span>
+                <span className="text-slate-300">
+                  {telemetry.universeMetrics.backend} · {(telemetry.universeMetrics.estimatedGpuMemoryBytes / (1024 * 1024)).toFixed(1)} MB
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between border-t border-slate-500/15 pt-2 text-[10.5px]">
+            <span className="text-slate-400 truncate">
+              {telemetry?.morphLabel ?? PHYSICAL_SHAPES[telemetry?.activeShape ?? 'atomic_core']?.label} ·{' '}
+              <span className="capitalize">{engineState.emotion.manualEmotion ?? engineState.visionEmotion}</span>
+              {telemetry?.transitionActive ? ' · shifting' : ''}
+            </span>
+            {onResetOriginalForm && (
+              <button
+                type="button"
+                onClick={onResetOriginalForm}
+                className="shrink-0 rounded-md border border-slate-500/20 bg-[#0d1426] px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-blue-400/40 hover:text-white"
+              >
+                Original form
+              </button>
             )}
           </div>
         </div>
@@ -397,6 +627,17 @@ export function CenterWorkspace({
 
       {/* Spacer keeping identity & composer anchored cleanly below the hero sphere; passes pointer events to full-bleed sphere canvas */}
       <div className="pointer-events-none relative z-10 min-h-0 flex-1 overflow-hidden">
+        {!showThread && (
+          <LiveCaptionOverlay
+            caption={liveCaption}
+            settings={captionSettings}
+            onRetry={onRetryLastSpeech}
+            onStopSpeaking={onStopSpeaking}
+            onOpenChat={onToggleThread}
+            onToggleMode={onCycleCaptionMode}
+            hasMessages={messages.length > 0}
+          />
+        )}
         {/* Active conversation thread drawer */}
         {showThread && (
           <div className="pointer-events-auto absolute inset-0 z-10 flex flex-col justify-end bg-[#03060f]/78">
@@ -429,12 +670,73 @@ export function CenterWorkspace({
                       }`}
                     >
                       <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-                      {!isUser && !msg.error && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500">
-                          {msg.provider && (
-                            <span className="font-mono-tabular">
+                      {!isUser && msg.fallbackFrom && (
+                        <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-950/40 px-2 py-1 text-[10.5px] text-amber-200">
+                          Fallback used from{' '}
+                          <span className="font-mono-tabular">
+                            {msg.fallbackFrom.provider}/{msg.fallbackFrom.model}
+                          </span>{' '}
+                          to{' '}
+                          <span className="font-mono-tabular">
+                            {msg.provider}/{msg.model}
+                          </span>
+                        </div>
+                      )}
+                      {!isUser && (msg.error || msg.cancelled) && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[10.5px]">
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => onRetryMessage(msg.id)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-500/30 bg-[#0b1223] px-2 py-0.5 text-slate-200 hover:border-blue-400/50 hover:text-white disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Retry
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onOpenAISettings}
+                            className="rounded border border-slate-500/25 bg-[#0b1223] px-2 py-0.5 text-blue-300 hover:text-blue-200"
+                          >
+                            AI Settings
+                          </button>
+                          {msg.provider && msg.model && (
+                            <span className="font-mono-tabular text-slate-400">
                               {msg.provider} · {msg.model}
                             </span>
+                          )}
+                        </div>
+                      )}
+                      {!isUser && !msg.error && !msg.cancelled && (
+                        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-slate-500">
+                          {msg.provider && (
+                            <span className="font-mono-tabular" title={msg.model}>
+                              {msg.provider} · {msg.modelName || msg.model}
+                            </span>
+                          )}
+                          {msg.usage?.totalTokens !== undefined && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular">
+                                {msg.usage.totalTokens.toLocaleString()} tok
+                              </span>
+                            </>
+                          )}
+                          {msg.estimatedCostUsd !== undefined && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular">
+                                est. {formatUsdCost(msg.estimatedCostUsd)}
+                              </span>
+                            </>
+                          )}
+                          {msg.latencyMs !== undefined && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular">
+                                {(msg.latencyMs / 1000).toFixed(1)}s
+                              </span>
+                            </>
                           )}
                           {msg.visionEmotion && (
                             <>
@@ -517,11 +819,152 @@ export function CenterWorkspace({
             </div>
           )}
 
+          {/* Compact voice status & control strip (sphere remains primary visual indicator) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[10.5px]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={onOpenVoiceSettings}
+                title={`Voice settings · Active mic: ${micLabel}`}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                  voiceSessionState === 'error'
+                    ? 'border-red-500/35 bg-red-950/40 text-red-200'
+                    : voiceSessionState === 'listening'
+                      ? 'border-sky-400/45 bg-sky-500/18 text-sky-100'
+                      : voiceSessionState === 'wake_detected'
+                        ? 'border-emerald-400/45 bg-emerald-500/18 text-emerald-100'
+                        : voiceSessionState === 'speaking'
+                          ? 'border-violet-400/45 bg-violet-500/18 text-violet-100'
+                          : voiceSessionState === 'processing'
+                            ? 'border-blue-400/40 bg-blue-500/15 text-blue-100'
+                            : voiceSessionState === 'interrupted'
+                              ? 'border-amber-400/40 bg-amber-950/35 text-amber-200'
+                              : 'border-slate-500/18 bg-[#070d1a]/75 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    voiceMuted
+                      ? 'bg-slate-600'
+                      : voiceSessionState === 'listening' || voiceSessionState === 'wake_detected'
+                        ? 'bg-emerald-400'
+                        : voiceSessionState === 'speaking'
+                          ? 'bg-violet-400'
+                          : voiceSessionState === 'processing'
+                            ? 'bg-blue-400'
+                            : voiceSessionState === 'error'
+                              ? 'bg-red-400'
+                              : 'bg-slate-500'
+                  }`}
+                />
+                <span>
+                  {voiceMuted
+                    ? 'Mic muted'
+                    : voiceSessionState === 'wake_detected'
+                      ? 'Wake detected'
+                      : voiceSessionState === 'listening'
+                        ? 'Listening'
+                        : voiceSessionState === 'processing'
+                          ? 'Processing'
+                          : voiceSessionState === 'speaking'
+                            ? 'Speaking'
+                            : voiceSessionState === 'interrupted'
+                              ? 'Interrupted'
+                              : voiceSessionState === 'error'
+                                ? 'Voice error'
+                                : wakeWordEnabled
+                                  ? `Wake: "${wakePhrase || 'VISION'}"`
+                                  : 'Voice idle'}
+                </span>
+              </button>
+
+              <span className="hidden sm:inline text-slate-500 truncate max-w-[155px]" title={micLabel}>
+                {voiceMode === 'continuous' ? 'Continuous' : 'Push-to-talk'} · {micLabel}
+              </span>
+              {voiceError && (
+                <span className="text-amber-300 truncate max-w-[260px]" title={voiceError}>
+                  {voiceError}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {voiceSessionState === 'speaking' && (
+                <button
+                  type="button"
+                  onClick={onStopSpeaking}
+                  className="inline-flex items-center gap-1 rounded-md border border-red-400/35 bg-red-500/15 px-2 py-0.5 font-medium text-red-200 hover:bg-red-500/25"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  Stop
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={voiceMuted ? 'Unmute microphone' : 'Mute microphone'}
+                title={voiceMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 transition-colors ${
+                  voiceMuted
+                    ? 'border-amber-500/35 bg-amber-950/35 text-amber-200'
+                    : 'border-slate-500/18 bg-[#070d1a]/75 text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {voiceMuted ? <MicOff className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                <span className="hidden sm:inline">{voiceMuted ? 'Unmute' : 'Mute'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 5 configurable home-screen AI model shortcuts */}
+          {shortcuts.some((s) => s.enabled) && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {[...shortcuts]
+                .sort((a, b) => a.slotIndex - b.slotIndex)
+                .filter((s) => s.enabled)
+                .slice(0, 5)
+                .map((slot) => {
+                  const active =
+                    slot.provider === activeProvider && slot.modelId === activeModel;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => onSelectShortcut(slot)}
+                      title={`${slot.provider.toUpperCase()} · ${slot.modelName} (${slot.modelId})`}
+                      aria-pressed={active}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-blue-400/55 bg-blue-500/20 text-blue-100 shadow-[0_0_12px_rgba(59,130,246,0.28)]'
+                          : 'border-slate-500/18 bg-[#070d1a]/88 text-slate-300 hover:border-slate-400/35 hover:text-white'
+                      }`}
+                    >
+                      <ShortcutIcon id={slot.icon} className="h-3 w-3 shrink-0" />
+                      <span className="max-w-[96px] truncate">{slot.displayName || slot.modelName}</span>
+                    </button>
+                  );
+                })}
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                title={`Active: ${activeProvider} · ${activeModelName}${isPrimaryActive ? ' (Primary AI)' : ' (Chat override)'} — click to browse all models`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-500/18 bg-[#050914]/85 px-2 text-[10.5px] text-slate-400 hover:border-blue-400/40 hover:text-slate-100 whitespace-nowrap"
+              >
+                <span className="max-w-[115px] truncate">
+                  {activeModelName}
+                </span>
+                {isPrimaryActive && <span className="text-blue-400/80">•</span>}
+                <span className="text-slate-500">All</span>
+              </button>
+            </div>
+          )}
+
           {/* Sleek single-line capsule input bar matching reference */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              onSend();
+              if (isSending) onCancelStream();
+              else onSend();
             }}
             className="flex h-[58px] items-center gap-2 rounded-2xl border border-slate-400/28 bg-[#070c16]/95 px-3 shadow-[0_0_28px_rgba(37,99,235,0.06)] focus-within:border-blue-400/55 transition-colors"
           >
@@ -556,68 +999,54 @@ export function CenterWorkspace({
               className="min-w-0 flex-1 bg-transparent px-1 text-[13.5px] text-slate-100 placeholder-slate-400 outline-none"
             />
 
-            <div className="relative flex items-center shrink-0">
-              <Sparkles className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-violet-300" />
-              <select
-                value={`${activeProvider}::${activeModel}`}
-                onChange={(e) => {
-                  const [p, m] = e.target.value.split('::');
-                  onSelectProviderModel(p as AIProviderId, m);
-                }}
-                aria-label="Select AI model"
-                className="h-9 max-w-[164px] appearance-none rounded-xl border border-slate-500/25 bg-[#0e1526] pl-7.5 pr-6 text-[11.5px] font-medium text-slate-200 outline-none hover:border-slate-400/40 focus:border-blue-400/50 truncate"
-              >
-                <optgroup label="OpenRouter">
-                  {availableModels
-                    .filter((entry) => entry.provider === 'openrouter')
-                    .map((entry) => (
-                      <option
-                        key={`${entry.provider}::${entry.model}`}
-                        value={`${entry.provider}::${entry.model}`}
-                      >
-                        {entry.label.replace(/^OpenRouter ·\s*/i, '')}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label="NVIDIA">
-                  {availableModels
-                    .filter((entry) => entry.provider === 'nvidia')
-                    .map((entry) => (
-                      <option
-                        key={`${entry.provider}::${entry.model}`}
-                        value={`${entry.provider}::${entry.model}`}
-                      >
-                        {entry.label.replace(/^NVIDIA ·\s*/i, '')}
-                      </option>
-                    ))}
-                </optgroup>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2 h-3 w-3 text-slate-400" />
-            </div>
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              aria-label="Choose AI provider and model"
+              title="Choose OpenRouter or NVIDIA and browse full model catalog"
+              className="flex h-9 max-w-[178px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-500/25 bg-[#0e1526] px-2.5 text-[11.5px] font-medium text-slate-200 hover:border-blue-400/50 hover:text-white transition-colors"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+              <span className="truncate">{activeModelName || activeModel}</span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+            </button>
 
             <button
               type="button"
               onClick={onToggleVoice}
+              disabled={voiceMuted}
               aria-label={isListening ? 'Stop microphone' : 'Activate microphone'}
-              title={isListening ? 'Stop voice input' : 'Voice input'}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+              title={voiceMuted ? 'Microphone is muted' : isListening ? 'Stop voice input' : 'Push to talk / listen'}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors disabled:opacity-40 ${
                 isListening
                   ? 'bg-blue-500/25 text-blue-200 ring-1 ring-blue-400/50'
                   : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
               }`}
             >
-              <Mic className="h-4 w-4" />
+              {voiceMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </button>
 
-            <button
-              type="submit"
-              disabled={isSending || !inputValue.trim()}
-              aria-label="Send message"
-              title="Send message"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-[0_0_16px_rgba(37,99,235,0.45)] hover:bg-blue-500 disabled:opacity-70 transition-colors"
-            >
-              <Send className="h-4 w-4" />
-            </button>
+            {isSending ? (
+              <button
+                type="button"
+                onClick={onCancelStream}
+                aria-label="Stop generating"
+                title="Stop generating"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-600/90 text-white shadow-[0_0_16px_rgba(220,38,38,0.35)] hover:bg-red-500 transition-colors"
+              >
+                <Square className="h-3.5 w-3.5 fill-white" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!inputValue.trim()}
+                aria-label="Send message"
+                title="Send message"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-[0_0_16px_rgba(37,99,235,0.45)] hover:bg-blue-500 disabled:opacity-70 transition-colors"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            )}
           </form>
 
           {/* 4 dark rounded action buttons on a single clean row matching reference */}
@@ -657,6 +1086,23 @@ export function CenterWorkspace({
           </div>
         </div>
       </div>
+      <HomeModelPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        activeProvider={activeProvider}
+        activeModel={activeModel}
+        activeModelName={activeModelName}
+        openrouterCatalog={openrouterCatalog}
+        nvidiaCatalog={nvidiaCatalog}
+        catalogLoading={catalogLoading}
+        onRefreshCatalog={onRefreshCatalog}
+        favourites={favourites}
+        onToggleFavourite={onToggleFavourite}
+        onSelectModel={(provider, modelId, modelName) =>
+          onSelectProviderModel(provider, modelId, modelName)
+        }
+        onOpenAISettings={onOpenAISettings}
+      />
     </main>
   );
 }

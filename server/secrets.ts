@@ -49,6 +49,16 @@ const PROVIDER_META: Record<
     credentialType: 'PostgreSQL Connection String',
     envKey: 'NEON_DATABASE_URL',
   },
+  serper: {
+    label: 'Serper (Google Search API)',
+    credentialType: 'Serper API Key (optional)',
+    envKey: 'SERPER_API_KEY',
+  },
+  brave_search: {
+    label: 'Brave Search API',
+    credentialType: 'Brave Search Subscription Token (optional)',
+    envKey: 'BRAVE_SEARCH_API_KEY',
+  },
 };
 
 export const SECRET_PROVIDER_IDS: SecretProviderId[] = [
@@ -56,6 +66,8 @@ export const SECRET_PROVIDER_IDS: SecretProviderId[] = [
   'openrouter',
   'elevenlabs',
   'neon',
+  'serper',
+  'brave_search',
 ];
 
 function ensureVaultDir() {

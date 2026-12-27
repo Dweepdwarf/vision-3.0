@@ -15,11 +15,11 @@ import {
   RefreshCw,
   Sliders,
   Trash2,
-  Volume2,
   X,
 } from 'lucide-react';
 import type {
   AIProviderId,
+  AIUsageEntry,
   BookmarkItem,
   ColorPresetId,
   DisintegrationMode,
@@ -27,6 +27,7 @@ import type {
   EngineTelemetry,
   HistoryItem,
   MemoryRecord,
+  ModelCatalogResponse,
   OperationalState,
   ParticleQualityPreset,
   ProviderSecretMeta,
@@ -35,16 +36,14 @@ import type {
   SettingsCategory,
   SpherePalette,
   VisionSettings,
+  VoiceSessionState,
 } from '../../types/vision';
 import { COLOR_PRESET_LIST, COLOR_PRESETS } from '../../engine/colorEngine';
 import { EMOTION_LIST } from '../../engine/emotionEngine';
-import {
-  ELEVENLABS_MODELS,
-  NVIDIA_DEFAULT_MODELS,
-  OPENROUTER_DEFAULT_MODELS,
-} from '../../utils/defaults';
-import { listAudioInputDevices } from '../../engine/AudioEngine';
+import type { VisionAudioEngine } from '../../engine/AudioEngine';
 import { SecretsTab } from './SecretsTab';
+import { AIControlCentre } from './AIControlCentre';
+import { VoiceSettingsTab } from './VoiceSettingsTab';
 
 interface SettingsModalProps {
   open: boolean;
@@ -58,6 +57,12 @@ interface SettingsModalProps {
   onTestSecret: (
     provider: SecretProviderId,
   ) => Promise<{ ok: boolean; error?: string | null; detail?: Record<string, unknown> }>;
+  openrouterCatalog: ModelCatalogResponse | null;
+  nvidiaCatalog: ModelCatalogResponse | null;
+  catalogLoading: Record<AIProviderId, boolean>;
+  onRefreshCatalog: (provider: AIProviderId, force?: boolean) => void;
+  usageEntries: AIUsageEntry[];
+  onClearUsage: () => void;
   telemetry: EngineTelemetry | null;
   detectedUserEmotion: EmotionId;
   visionEmotion: EmotionId;
@@ -74,6 +79,9 @@ interface SettingsModalProps {
   onClearHistory: () => void;
   onExportData: () => void;
   onTestVoice: (text: string) => Promise<{ ok: boolean; error?: string }>;
+  onStopSpeaking?: () => void;
+  voiceSessionState?: VoiceSessionState;
+  audioEngine?: VisionAudioEngine | null;
   neonConnected: boolean;
 }
 
@@ -83,7 +91,7 @@ const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof Slid
   { id: 'particles', label: 'Particle Engine', icon: Atom },
   { id: 'emotion', label: 'Emotion Engine', icon: HeartPulse },
   { id: 'voice', label: 'Voice & Audio', icon: Mic },
-  { id: 'providers', label: 'AI Providers', icon: Cpu },
+  { id: 'providers', label: 'AI Control Centre', icon: Cpu },
   { id: 'secrets', label: 'Secrets', icon: KeyRound },
   { id: 'database', label: 'Database & Memory', icon: Database },
   { id: 'browser', label: 'Browser', icon: Globe },
@@ -100,6 +108,12 @@ export function SettingsModal({
   onSaveSecret,
   onRemoveSecret,
   onTestSecret,
+  openrouterCatalog,
+  nvidiaCatalog,
+  catalogLoading,
+  onRefreshCatalog,
+  usageEntries,
+  onClearUsage,
   telemetry,
   detectedUserEmotion,
   visionEmotion,
@@ -116,16 +130,12 @@ export function SettingsModal({
   onClearHistory,
   onExportData,
   onTestVoice,
+  onStopSpeaking,
+  voiceSessionState = 'idle',
+  audioEngine = null,
   neonConnected,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
-  const [microphones, setMicrophones] = useState<Array<{ id: string; label: string }>>([]);
-  const [openRouterModels, setOpenRouterModels] = useState<string[]>(OPENROUTER_DEFAULT_MODELS);
-  const [nvidiaModels, setNvidiaModels] = useState<string[]>(NVIDIA_DEFAULT_MODELS);
-  const [loadingModels, setLoadingModels] = useState<string | null>(null);
-  const [modelMessage, setModelMessage] = useState<string | null>(null);
-  const [voices, setVoices] = useState<Array<{ voiceId: string; name: string }>>([]);
-  const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
   const [newMemoryText, setNewMemoryText] = useState('');
   const [newMemoryCat, setNewMemoryCat] = useState<MemoryRecord['category']>('preference');
   const [dbMsg, setDbMsg] = useState<string | null>(null);
@@ -135,64 +145,7 @@ export function SettingsModal({
     setCategory(initialCategory);
   }, [initialCategory, open]);
 
-  useEffect(() => {
-    if (open && category === 'voice') {
-      listAudioInputDevices().then(setMicrophones);
-    }
-  }, [open, category]);
-
   if (!open) return null;
-
-  const discoverModels = async (provider: AIProviderId) => {
-    setLoadingModels(provider);
-    setModelMessage(null);
-    try {
-      const qs =
-        provider === 'nvidia'
-          ? `?baseUrl=${encodeURIComponent(settings.ai.nvidia.baseUrl)}`
-          : '';
-      const res = await fetch(`/api/ai/models/${provider}${qs}`);
-      const json = (await res.json()) as {
-        models?: Array<{ id: string }>;
-        error?: string;
-      };
-      if (json.error) {
-        setModelMessage(json.error);
-      } else if (json.models && json.models.length > 0) {
-        const ids = json.models.map((m) => m.id);
-        if (provider === 'openrouter') setOpenRouterModels(ids);
-        else setNvidiaModels(ids);
-        setModelMessage(`Loaded ${ids.length} models from ${provider === 'openrouter' ? 'OpenRouter' : 'NVIDIA'}.`);
-      } else {
-        setModelMessage('No models returned by provider.');
-      }
-    } catch {
-      setModelMessage('Unable to fetch models from provider.');
-    } finally {
-      setLoadingModels(null);
-    }
-  };
-
-  const loadElevenVoices = async () => {
-    setVoiceMsg('Loading ElevenLabs voices...');
-    try {
-      const res = await fetch('/api/voice/voices');
-      const json = (await res.json()) as {
-        voices?: Array<{ voiceId: string; name: string }>;
-        error?: string;
-      };
-      if (json.error) {
-        setVoiceMsg(json.error);
-      } else if (json.voices?.length) {
-        setVoices(json.voices);
-        setVoiceMsg(`Loaded ${json.voices.length} ElevenLabs voices.`);
-      } else {
-        setVoiceMsg('No voices found on account.');
-      }
-    } catch {
-      setVoiceMsg('Unable to connect to ElevenLabs.');
-    }
-  };
 
   const handleDbMigrate = async () => {
     setDbBusy(true);
@@ -812,381 +765,32 @@ export function SettingsModal({
             )}
 
             {category === 'voice' && (
-              <div className="space-y-6 max-w-2xl">
-                <div>
-                  <h3 className="text-base font-semibold text-slate-100">Voice &amp; ElevenLabs Audio</h3>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Configure microphone capture, English/Hindi speech recognition, and ElevenLabs voice synthesis.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Microphone</span>
-                    <select
-                      value={settings.voice.microphoneId}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          voice: { ...p.voice, microphoneId: e.target.value },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      {microphones.length === 0 && (
-                        <option value="default">System default microphone</option>
-                      )}
-                      {microphones.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Speech language</span>
-                    <select
-                      value={settings.voice.language}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          voice: {
-                            ...p.voice,
-                            language: e.target.value as VisionSettings['voice']['language'],
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      <option value="en-US">English (en-US)</option>
-                      <option value="hi-IN">Hindi (hi-IN)</option>
-                      <option value="en-IN">Hindi-English Code-Switch (en-IN)</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Interaction mode</span>
-                    <select
-                      value={settings.voice.mode}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          voice: {
-                            ...p.voice,
-                            mode: e.target.value as VisionSettings['voice']['mode'],
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      <option value="push_to_talk">Push-to-talk</option>
-                      <option value="continuous">Continuous conversation</option>
-                    </select>
-                  </label>
-
-                  <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 mt-5 h-9 text-xs">
-                    <span className="text-slate-200">Auto-speak responses</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.voice.autoSpeak}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          voice: { ...p.voice, autoSpeak: e.target.checked },
-                        }))
-                      }
-                      className="h-4 w-4 accent-blue-500"
-                    />
-                  </label>
-                </div>
-
-                <div className="space-y-4 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-                  <div className="flex items-center justify-between">
-                    <div className="text-xs font-medium text-slate-100">ElevenLabs Voice Settings</div>
-                    <button
-                      type="button"
-                      onClick={loadElevenVoices}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 px-2.5 py-1 text-[11px] text-slate-300 hover:text-white"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      Load voices
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <label className="space-y-1.5 text-xs">
-                      <span className="text-slate-400">Voice ID</span>
-                      <input
-                        type="text"
-                        value={settings.voice.elevenLabs.voiceId}
-                        onChange={(e) =>
-                          onUpdateSettings((p) => ({
-                            ...p,
-                            voice: {
-                              ...p.voice,
-                              elevenLabs: { ...p.voice.elevenLabs, voiceId: e.target.value },
-                            },
-                          }))
-                        }
-                        className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 font-mono-tabular text-xs text-slate-100 outline-none"
-                      />
-                    </label>
-
-                    <label className="space-y-1.5 text-xs">
-                      <span className="text-slate-400">Model</span>
-                      <select
-                        value={settings.voice.elevenLabs.modelId}
-                        onChange={(e) =>
-                          onUpdateSettings((p) => ({
-                            ...p,
-                            voice: {
-                              ...p.voice,
-                              elevenLabs: { ...p.voice.elevenLabs, modelId: e.target.value },
-                            },
-                          }))
-                        }
-                        className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-slate-100 outline-none"
-                      >
-                        {ELEVENLABS_MODELS.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  {voices.length > 0 && (
-                    <label className="block space-y-1.5 text-xs">
-                      <span className="text-slate-400">Select account voice</span>
-                      <select
-                        value={settings.voice.elevenLabs.voiceId}
-                        onChange={(e) => {
-                          const found = voices.find((v) => v.voiceId === e.target.value);
-                          onUpdateSettings((p) => ({
-                            ...p,
-                            voice: {
-                              ...p.voice,
-                              elevenLabs: {
-                                ...p.voice.elevenLabs,
-                                voiceId: e.target.value,
-                                voiceName: found?.name ?? e.target.value,
-                              },
-                            },
-                          }));
-                        }}
-                        className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-slate-100 outline-none"
-                      >
-                        {voices.map((v) => (
-                          <option key={v.voiceId} value={v.voiceId}>
-                            {v.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
-                  {sliderRow('Stability', settings.voice.elevenLabs.stability, 0, 1, 0.02, (v) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, stability: v } },
-                    })),
-                  )}
-                  {sliderRow('Similarity boost', settings.voice.elevenLabs.similarityBoost, 0, 1, 0.02, (v) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, similarityBoost: v } },
-                    })),
-                  )}
-                  {sliderRow('Style', settings.voice.elevenLabs.style, 0, 1, 0.02, (v) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, style: v } },
-                    })),
-                  )}
-                  {sliderRow('Speaking speed', settings.voice.elevenLabs.speed, 0.7, 1.2, 0.02, (v) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, speed: v } },
-                    })),
-                    'x',
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setVoiceMsg('Synthesizing test sample...');
-                        const res = await onTestVoice('VISION online. All audio systems are ready.');
-                        setVoiceMsg(res.ok ? 'Playback started.' : (res.error ?? 'Voice test failed.'));
-                      }}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-400/30 bg-blue-500/15 px-3 text-xs font-medium text-blue-200 hover:bg-blue-500/25"
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                      Test Voice
-                    </button>
-                    {voiceMsg && <span className="text-[11px] text-slate-400">{voiceMsg}</span>}
-                  </div>
-                </div>
-              </div>
+              <VoiceSettingsTab
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                onTestVoice={onTestVoice}
+                onStopSpeaking={onStopSpeaking ?? (() => undefined)}
+                voiceSessionState={voiceSessionState}
+                audioEngine={audioEngine}
+              />
             )}
 
             {category === 'providers' && (
-              <div className="space-y-6 max-w-2xl">
-                <div>
-                  <h3 className="text-base font-semibold text-slate-100">AI Providers</h3>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Configure NVIDIA and OpenRouter model selection and automatic fallback routing. Add API keys under Settings → Secrets.
-                  </p>
-                </div>
-
-                {modelMessage && (
-                  <div className="rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 py-2 text-xs text-slate-300">
-                    {modelMessage}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Active provider</span>
-                    <select
-                      value={settings.ai.defaultProvider}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          ai: { ...p.ai, defaultProvider: e.target.value as AIProviderId },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="nvidia">NVIDIA</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">Fallback provider</span>
-                    <select
-                      value={settings.ai.fallbackProvider ?? ''}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          ai: {
-                            ...p.ai,
-                            fallbackProvider: (e.target.value || null) as AIProviderId | null,
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
-                    >
-                      <option value="">None</option>
-                      <option value="nvidia">NVIDIA</option>
-                      <option value="openrouter">OpenRouter</option>
-                    </select>
-                  </label>
-                </div>
-
-                {/* OpenRouter */}
-                <div className="space-y-3 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-slate-100">OpenRouter</span>
-                    <button
-                      type="button"
-                      onClick={() => discoverModels('openrouter')}
-                      disabled={loadingModels === 'openrouter'}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 px-2.5 py-1 text-[11px] text-slate-300 hover:text-white disabled:opacity-40"
-                    >
-                      {loadingModels === 'openrouter' ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3 w-3" />
-                      )}
-                      Discover models
-                    </button>
-                  </div>
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-slate-400">Default model</span>
-                    <select
-                      value={settings.ai.openrouter.model}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          ai: {
-                            ...p.ai,
-                            openrouter: { ...p.ai.openrouter, model: e.target.value },
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 font-mono-tabular text-xs text-slate-100 outline-none"
-                    >
-                      {openRouterModels.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                {/* NVIDIA */}
-                <div className="space-y-3 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-slate-100">NVIDIA NIM</span>
-                    <button
-                      type="button"
-                      onClick={() => discoverModels('nvidia')}
-                      disabled={loadingModels === 'nvidia'}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 px-2.5 py-1 text-[11px] text-slate-300 hover:text-white disabled:opacity-40"
-                    >
-                      {loadingModels === 'nvidia' ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3 w-3" />
-                      )}
-                      Discover models
-                    </button>
-                  </div>
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-slate-400">Base URL</span>
-                    <input
-                      type="text"
-                      value={settings.ai.nvidia.baseUrl}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          ai: {
-                            ...p.ai,
-                            nvidia: { ...p.ai.nvidia, baseUrl: e.target.value },
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 font-mono-tabular text-xs text-slate-100 outline-none"
-                    />
-                  </label>
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-slate-400">Model</span>
-                    <select
-                      value={settings.ai.nvidia.model}
-                      onChange={(e) =>
-                        onUpdateSettings((p) => ({
-                          ...p,
-                          ai: {
-                            ...p.ai,
-                            nvidia: { ...p.ai.nvidia, model: e.target.value },
-                          },
-                        }))
-                      }
-                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 font-mono-tabular text-xs text-slate-100 outline-none"
-                    >
-                      {nvidiaModels.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </div>
+              <AIControlCentre
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                secrets={secrets}
+                onSaveSecret={onSaveSecret}
+                onRemoveSecret={onRemoveSecret}
+                onTestSecret={onTestSecret}
+                openrouterCatalog={openrouterCatalog}
+                nvidiaCatalog={nvidiaCatalog}
+                catalogLoading={catalogLoading}
+                onRefreshCatalog={onRefreshCatalog}
+                usageEntries={usageEntries}
+                onClearUsage={onClearUsage}
+                neonConnected={neonConnected}
+              />
             )}
 
             {category === 'secrets' && (
@@ -1334,11 +938,19 @@ export function SettingsModal({
                   </label>
 
                   <div className="space-y-1.5 text-xs">
-                    <span className="text-slate-300">View mode</span>
-                    <div className="flex h-9 w-full items-center rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-200">
-                      Live frame (permanent)
+                    <span className="text-slate-300">Search API (AI Search / Preview)</span>
+                    <div className="flex h-9 w-full items-center rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-300">
+                      Optional in Settings → Secrets (Serper / Brave)
                     </div>
                   </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-500/14 bg-[#080d18] px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-400">
+                  Google is set as the default search engine and works with zero API key inside embedded Chromium
+                  (<code className="font-mono-tabular text-slate-300">npm run desktop</code>). In web preview,
+                  optional <strong className="text-slate-200">Serper</strong> or{' '}
+                  <strong className="text-slate-200">Brave Search</strong> keys enable direct Google/vertical API
+                  results; otherwise VISION uses live DuckDuckGo and Wikipedia results while preserving the Google URL.
                 </div>
 
                 <div className="space-y-2">

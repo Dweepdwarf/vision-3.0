@@ -1,12 +1,21 @@
 import { useEffect, useRef } from 'react';
-import type { DisintegrationMode, OperationalState } from '../types/vision';
+import type {
+  AudioAnimationSettings,
+  AudioMetricsFrame,
+  DisintegrationMode,
+  OperationalState,
+  VoiceSessionState,
+} from '../types/vision';
 
 interface LivingEnergyWavesProps {
   operationalState: OperationalState;
+  voiceSessionState?: VoiceSessionState;
   disintegrationMode: DisintegrationMode;
   audioEnergy: number;
   audioBass: number;
   audioMid: number;
+  sampleAudio?: () => Readonly<AudioMetricsFrame>;
+  audioAnimation?: AudioAnimationSettings;
   colorMain?: string;
   colorOrbital?: string;
   colorWave?: string;
@@ -42,21 +51,28 @@ function hexToRgba(hex: string, alpha: number): string {
 
 export function LivingEnergyWaves({
   operationalState,
+  voiceSessionState = 'idle',
   disintegrationMode,
   audioEnergy,
   audioBass,
   audioMid,
+  sampleAudio,
+  audioAnimation,
   colorMain = '#2563eb',
   colorOrbital = '#60a5fa',
   colorWave = '#3b82f6',
 }: LivingEnergyWavesProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sampleAudioRef = useRef(sampleAudio);
+  sampleAudioRef.current = sampleAudio;
   const stateRef = useRef({
     operationalState,
+    voiceSessionState,
     disintegrationMode,
     audioEnergy,
     audioBass,
     audioMid,
+    audioAnimation,
     colorMain,
     colorOrbital,
     colorWave,
@@ -65,20 +81,24 @@ export function LivingEnergyWaves({
   useEffect(() => {
     stateRef.current = {
       operationalState,
+      voiceSessionState,
       disintegrationMode,
       audioEnergy,
       audioBass,
       audioMid,
+      audioAnimation,
       colorMain,
       colorOrbital,
       colorWave,
     };
   }, [
     operationalState,
+    voiceSessionState,
     disintegrationMode,
     audioEnergy,
     audioBass,
     audioMid,
+    audioAnimation,
     colorMain,
     colorOrbital,
     colorWave,
@@ -189,40 +209,72 @@ export function LivingEnergyWaves({
 
       const s = stateRef.current;
       const isSpread = s.disintegrationMode !== 'none';
+      const animCfg = s.audioAnimation;
+      const live = sampleAudioRef.current?.();
+      let liveEnergy = s.audioEnergy;
+      let liveBass = s.audioBass;
+      let liveMid = s.audioMid;
 
+      if (live) {
+        const allow =
+          (animCfg?.enabled ?? true) &&
+          ((live.source === 'mic' && (animCfg?.micReactive ?? true)) ||
+            (live.source === 'output' && (animCfg?.speakerReactive ?? true)));
+        if (allow) {
+          const sens = animCfg?.sensitivity ?? 1.0;
+          const waveGain = animCfg?.waveIntensity ?? 1.0;
+          const bandGain = animCfg?.frequencyBandIntensity ?? 1.0;
+          liveEnergy = Math.min(1, live.intensity * sens * waveGain);
+          liveBass = Math.min(1, live.low * sens * waveGain * bandGain);
+          liveMid = Math.min(1, live.mid * sens * waveGain * bandGain);
+        } else {
+          liveEnergy = 0;
+          liveBass = 0;
+          liveMid = 0;
+        }
+      }
+
+      const idleMult = animCfg?.idleIntensity ?? 1.0;
+      const vs = s.voiceSessionState;
       const targetSpeed =
         s.operationalState === 'sleep'
           ? 0.28
-          : s.operationalState === 'thinking'
+          : s.operationalState === 'thinking' || vs === 'processing'
             ? 1.85
-            : s.operationalState === 'speaking'
-              ? 1.55 + s.audioEnergy * 1.4
-              : s.operationalState === 'listening'
-                ? 1.3
-                : isSpread
-                  ? 1.42
-                  : 1.0;
+            : s.operationalState === 'speaking' || vs === 'speaking'
+              ? 1.48 + liveEnergy * 1.2 + liveMid * 0.65
+              : s.operationalState === 'listening' || vs === 'listening'
+                ? 1.22 + liveMid * 0.55
+                : vs === 'wake_detected'
+                  ? 1.95
+                  : vs === 'interrupted'
+                    ? 2.2
+                    : isSpread
+                      ? 1.42
+                      : idleMult;
 
       const targetAmp =
         s.operationalState === 'sleep'
           ? 0.45
-          : s.operationalState === 'speaking'
-            ? 1.2 + s.audioEnergy * 1.35 + s.audioBass * 0.7
-            : s.operationalState === 'thinking'
-              ? 1.25
-              : s.operationalState === 'listening'
-                ? 1.12 + s.audioEnergy * 0.75
-                : isSpread
-                  ? 1.35
-                  : 1.0;
+          : s.operationalState === 'speaking' || vs === 'speaking'
+            ? 1.15 + liveEnergy * 1.3 + liveBass * 0.72
+            : s.operationalState === 'thinking' || vs === 'processing'
+              ? 1.22
+              : s.operationalState === 'listening' || vs === 'listening'
+                ? 1.08 + liveEnergy * 0.8 + liveBass * 0.4
+                : vs === 'wake_detected'
+                  ? 1.45
+                  : isSpread
+                    ? 1.35
+                    : 0.88 + 0.12 * idleMult;
 
       const targetOpacity = s.operationalState === 'sleep' ? 0.35 : isSpread ? 1.15 : 1.0;
 
-      const k = 1 - Math.exp(-dt * 3.5);
+      const k = 1 - Math.exp(-dt * 4.0);
       smoothSpeed += (targetSpeed - smoothSpeed) * k;
       smoothAmp += (targetAmp - smoothAmp) * k;
       smoothOpacity += (targetOpacity - smoothOpacity) * k;
-      smoothEnergy += (s.audioEnergy - smoothEnergy) * (1 - Math.exp(-dt * 10));
+      smoothEnergy += (liveEnergy - smoothEnergy) * (1 - Math.exp(-dt * 12));
       pointerActive = Math.max(0, pointerActive - dt * 0.7);
 
       if (!reduced) {

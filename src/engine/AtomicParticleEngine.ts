@@ -1,20 +1,38 @@
 import * as THREE from 'three';
+import { hexToRgb } from './colorEngine';
+import { VISIONIdentityController } from './VISIONIdentityController';
 import {
-  COLOR_PRESETS,
-  blendPalettes,
-  hexToRgb,
-} from './colorEngine';
-import { resolveEmotionMapping } from './emotionEngine';
+  GPUResourceManager,
+  MORPH_SHAPE_CATALOG,
+  PART_ID,
+  ParticleLODController,
+  ParticleStreamingEngine,
+  ParticleUniverseManager,
+  PerformanceBudgetController,
+  ProceduralMotionEngine,
+  ShapeGenerationEngine,
+  SpeechSynchronizedMotion,
+  TransformationMemory,
+  geometryToParticles,
+  mapPresetToTier,
+  type MorphShapeId,
+  type ParticleUniverseMetrics,
+} from './morphology';
 import type {
   AppearanceSettings,
+  AudioAnimationSettings,
+  AudioMetricsFrame,
+  CognitiveActivityId,
   DisintegrationMode,
   EmotionId,
   EmotionSettings,
+  EmotionWeight,
   EngineTelemetry,
   OperationalState,
   ParticleEngineSettings,
   ParticleQualityPreset,
   ReconstructionMode,
+  VoiceSessionState,
 } from '../types/vision';
 
 export interface AtomicEngineState {
@@ -22,8 +40,12 @@ export interface AtomicEngineState {
   particleEngine: ParticleEngineSettings;
   emotion: EmotionSettings;
   operationalState: OperationalState;
+  voiceSessionState?: VoiceSessionState;
+  cognitiveActivity?: CognitiveActivityId;
+  audioAnimation?: AudioAnimationSettings;
   detectedUserEmotion: EmotionId;
   visionEmotion: EmotionId;
+  emotionWeights?: EmotionWeight[];
   disintegrationMode: DisintegrationMode;
   reconstructionMode: ReconstructionMode;
   audioEnergy: number;
@@ -62,6 +84,18 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
   attribute vec3 aRadial;
   attribute vec3 aTangent;
 
+  // Infinite morphology GPU target & continuity attributes (reused in-place!)
+  attribute vec3 aFromPos;
+  attribute vec3 aFromColor;
+  attribute float aFromColorBlend;
+  attribute float aFromSize;
+  attribute vec3 aTargetPos;
+  attribute vec3 aTargetNormal;
+  attribute vec3 aTargetColor;
+  attribute float aTargetColorBlend;
+  attribute float aPartId;
+  attribute float aTargetSize;
+
   uniform float uTime;
   uniform float uPixelRatio;
   uniform float uPointScale;
@@ -72,12 +106,38 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
   uniform float uDisintegrationStyle; // 0 gentle, 1 explosive, 2 vortex
   uniform float uAudioEnergy;
   uniform float uAudioBass;
+  uniform float uAudioMid;
   uniform float uAudioHigh;
   uniform float uWaveAmp;
   uniform float uWaveSpeed;
   uniform float uInwardPull;
   uniform float uPulsePhase;
   uniform float uSleepFade;
+  uniform vec4 uShapeWeights0; // x=atomic_core, y=expanded, z=condensed, w=vortex
+  uniform vec4 uShapeWeights1; // x=radiant, y=exploratory, z=dispersed, w=reconstruction
+  uniform float uMovementIntensity;
+  uniform float uStability;
+  uniform float uDensity;
+  uniform float uWaveStructure;
+
+  // Morph & semantic part procedural motion uniforms
+  uniform float uMorphAmount; // 0 = living atomic sphere, 1 = morphed body
+  uniform float uMorphProgress; // 0 = from snapshot, 1 = target cloud
+  uniform vec3 uHeadCenter;
+  uniform float uHeadYaw;
+  uniform float uHeadPitch;
+  uniform float uHeadRoll;
+  uniform float uEyeBlink;
+  uniform float uMouthOpen;
+  uniform float uWingFlap;
+  uniform float uPetalOpen;
+  uniform float uBreath;
+  uniform float uBodyBob;
+  uniform float uBodyBounce;
+  uniform float uEarTwitch;
+  uniform float uSpiralSpin;
+  uniform float uPlanetSpin;
+  uniform float uFlameFlicker;
 
   varying float vLayer;
   varying float vEnergy;
@@ -85,45 +145,236 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
   varying float vDepth;
   varying float vDisintegrate;
   varying float vWaveCrest;
+  varying vec3 vMorphColor;
+  varying float vMorphColorBlend;
+  varying float vMorphAmount;
+  varying float vPartId;
+
+  mat2 rot2(float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return mat2(c, -s, s, c);
+  }
 
   void main() {
     vec3 p = position;
-    float r = length(p);
+    float r = max(0.001, length(p));
     float seed = aSeed * 6.2831853;
 
+    // 8-shape real 3D particle morphology (blended continuously on the GPU)
+    float wExp = uShapeWeights0.y;
+    float wCon = uShapeWeights0.z;
+    float wVor = uShapeWeights0.w;
+    float wRad = uShapeWeights1.x;
+    float wExpL = uShapeWeights1.y;
+    float wDis = uShapeWeights1.z;
+    float wRec = uShapeWeights1.w;
+
+    // 1. Expanded: wider layered distribution, open energy halo
+    vec3 pExpanded = p * (1.28 + aLayer * 0.12) + aRadial * (0.14 * sin(seed * 3.0 + uTime * 0.5) * aLayer);
+
+    // 2. Condensed: tight concentrated nucleus and pulled-in outer field
+    float conScale = aLayer > 2.5 ? 0.72 : (aLayer < 0.5 ? 0.68 : 0.74);
+    vec3 pCondensed = p * conScale;
+
+    // 3. Vortex: coherent helical spiral rotating around vertical axis
+    float swirlAngle = (1.6 - p.y * 1.15) * 1.25 + uTime * 0.55 + aSeed * 0.45;
+    float vs = sin(swirlAngle);
+    float vc = cos(swirlAngle);
+    vec3 pVortex = p;
+    pVortex.xz = mat2(vc, -vs, vs, vc) * pVortex.xz;
+    float waist = 0.72 + 0.34 * abs(p.y);
+    pVortex.xz *= waist;
+    pVortex.y *= 1.16;
+    pVortex += aTangent * (0.16 * sin(p.y * 4.0 + uTime * 1.4 + seed));
+
+    // 4. Radiant: harmonic corona rays expanding outward while preserving core identity
+    float rayLobe = pow(abs(sin(aRadial.x * 5.0 + seed * 0.5) * cos(aRadial.y * 5.0 - uTime * 0.6)), 1.5);
+    vec3 pRadiant = p * (1.14 + 0.1 * aLayer) + aRadial * (rayLobe * 0.46 + 0.08 * sin(uTime * 2.2 + seed * 2.0));
+
+    // 5. Exploratory: asymmetrical organic probe paths and uneven orbital drift
+    float probe = sin(uTime * 0.7 + seed * 4.2) * cos(uTime * 0.53 + p.x * 2.3);
+    vec3 pExploratory = p * (1.06 + 0.16 * probe) + vec3(
+      sin(uTime * 0.62 + seed * 7.0) * 0.22,
+      cos(uTime * 0.48 + seed * 5.0 + p.z * 1.8) * 0.26,
+      sin(uTime * 0.54 + seed * 3.0 + p.y * 1.6) * 0.22
+    ) * (0.45 + 0.55 * aLayer * 0.5);
+
+    // 6. Dispersed: controlled 3D separation keeping core silhouette recognisable
+    vec3 disOffset = aRadial * (0.52 + aSeed * 1.35) + aTangent * (0.28 * sin(seed * 3.0 + uTime * 0.35));
+    vec3 pDispersed = aLayer < 0.5 ? p * 1.12 + disOffset * 0.25 : p * 1.18 + disOffset * (aLayer > 2.5 ? 1.15 : 0.78);
+
+    // 7. Reconstruction: converging cleanly onto structured latitude/longitude rings
+    float ringBand = floor((p.y + 1.2) * 4.0) / 4.0 - 1.0;
+    float targetY = mix(p.y, ringBand * 0.96, 0.52);
+    vec3 pRecon = vec3(p.x, targetY, p.z);
+    pRecon = normalize(pRecon) * mix(r, 1.12, aLayer < 1.5 ? 0.55 : 0.18);
+    float rConv = sin(uTime * 2.0 + seed * 4.0) * 0.025;
+    pRecon += aRadial * rConv;
+
+    // Blend all 8 atomic shapes cleanly
+    float wCore = uShapeWeights0.x;
+    vec3 pAtomic = p * wCore +
+        pExpanded * wExp +
+        pCondensed * wCon +
+        pVortex * wVor +
+        pRadiant * wRad +
+        pExploratory * wExpL +
+        pDispersed * wDis +
+        pRecon * wRec;
+
+    // Stability dampens jitter; low stability adds subtle organic turbulence
+    float jitterScale = (1.0 - clamp(uStability, 0.1, 1.0)) * 0.085;
+    float moveScale = clamp(uMovementIntensity, 0.2, 2.2);
+
     // Flowing harmonic waves passing through the 3D atomic lattice
-    float wavePhase = p.x * 2.3 + p.y * 1.6 - p.z * 1.9 + uTime * uWaveSpeed * 1.45;
-    float wave = sin(wavePhase + seed * 0.25) * cos(p.y * 2.1 - uTime * uWaveSpeed * 0.95);
-    float audioBoost = 1.0 + uAudioEnergy * 1.4 + uAudioBass * 0.85;
+    float freq = 1.9 + uWaveStructure * 0.9;
+    float wavePhase = pAtomic.x * freq + pAtomic.y * (freq * 0.7) - pAtomic.z * (freq * 0.85) + uTime * uWaveSpeed * 1.45;
+    float wave = sin(wavePhase + seed * 0.25) * cos(pAtomic.y * (freq * 0.9) - uTime * uWaveSpeed * 0.95);
+    float bassExpand = min(0.2, uAudioBass * 0.16);
+    float midVibe = sin(uTime * 11.0 + seed * 24.0 + pAtomic.y * 4.5) * uAudioMid * 0.038;
+    float highShimmer = sin(uTime * 22.0 + seed * 53.0) * uAudioHigh * 0.022;
+    float audioBoost = 1.0 + uAudioEnergy * 1.25 + uAudioBass * 0.72;
 
-    // Independent atomic drift (layer 3 roams widely across the full workspace page)
-    float ambientDriftAmp = aLayer > 2.5 ? 0.42 : (0.018 + aLayer * 0.012);
+    float ambientDriftAmp = aLayer > 2.5 ? 0.44 : (0.016 + aLayer * 0.012 + jitterScale);
     vec3 drift = vec3(
-      sin(uTime * uVelocity * (aLayer > 2.5 ? 0.24 : 0.8) + seed + p.y * 1.4),
-      cos(uTime * uVelocity * (aLayer > 2.5 ? 0.19 : 0.7) + seed * 1.3 + p.z * 1.3),
-      sin(uTime * uVelocity * (aLayer > 2.5 ? 0.22 : 0.76) + seed * 0.7 + p.x * 1.2)
-    ) * ambientDriftAmp * (0.7 + uVelocity * 0.4);
+      sin(uTime * uVelocity * (aLayer > 2.5 ? 0.24 : 0.82) + seed + pAtomic.y * 1.4),
+      cos(uTime * uVelocity * (aLayer > 2.5 ? 0.19 : 0.72) + seed * 1.3 + pAtomic.z * 1.3),
+      sin(uTime * uVelocity * (aLayer > 2.5 ? 0.22 : 0.78) + seed * 0.7 + pAtomic.x * 1.2)
+    ) * ambientDriftAmp * (0.55 + moveScale * 0.45);
 
-    p += drift;
-    p += aRadial * wave * 0.06 * uWaveAmp * audioBoost;
+    pAtomic += drift;
+    if (aLayer < 2.5) {
+      pAtomic *= (1.0 + bassExpand * (0.45 + aLayer * 0.3));
+    }
+    pAtomic += aRadial * (wave * 0.062 * uWaveAmp * audioBoost + midVibe + highShimmer * aLayer * 0.5);
 
-    // Listening / Audio Received inward pull (keep ambient page dust gently roaming)
+    // Listening / Audio Received inward pull
     float inward = clamp(uInwardPull, 0.0, 0.36);
     if (aLayer < 2.5) {
-      p *= (1.0 - inward * (0.25 + 0.22 * aLayer));
+      pAtomic *= (1.0 - inward * (0.25 + 0.22 * aLayer));
     }
 
-    // Radial energy pulse travelling outward through the sphere
+    // Radial energy pulse travelling outward through the atomic sphere
     float shellPulse = sin(r * 5.8 - uPulsePhase * 3.6);
     float pulseGlow = pow(max(0.0, shellPulse), 5.0) * (0.4 + uAudioEnergy * 0.9);
-    p += aRadial * pulseGlow * 0.032;
+    pAtomic += aRadial * pulseGlow * 0.036;
+
+    // Smooth layered rotation on atomic sphere
+    float rotSpeed = aLayer < 0.5 ? 0.14 : (aLayer < 1.5 ? 0.09 : 0.05);
+    pAtomic.xz = rot2(uTime * rotSpeed * uVelocity) * pAtomic.xz;
+
+    // ------------------------------------------------------------------
+    // INFINITE MORPHOLOGY: semantic target cloud + per-part animation
+    // ------------------------------------------------------------------
+    float mAmt = clamp(uMorphAmount, 0.0, 1.0);
+    float mProg = smoothstep(0.0, 1.0, clamp(uMorphProgress, 0.0, 1.0));
+    vec3 mp = aTargetPos;
+    float pid = aPartId;
+
+    // Subtle organic breathing on body, dark markings, limbs, tail
+    if (pid < 0.5 || abs(pid - 10.0) < 0.4 || abs(pid - 18.0) < 0.4 || abs(pid - 11.0) < 0.4) {
+      float bScale = 1.0 + uBreath * 0.028 + uAudioBass * 0.032;
+      mp.x *= bScale;
+      mp.z *= bScale;
+      mp.y += uBreath * 0.012;
+    }
+
+    // Head group (head, ears, eyes, patches, nose, mouth) rotates together around uHeadCenter
+    bool isHeadPart = (pid > 0.6 && pid < 9.4);
+    if (isHeadPart) {
+      vec3 local = mp - uHeadCenter;
+
+      // Ear twitch for panda/animals
+      if (abs(pid - 2.0) < 0.4) {
+        local.xy = rot2(uEarTwitch) * local.xy;
+      } else if (abs(pid - 3.0) < 0.4) {
+        local.xy = rot2(-uEarTwitch) * local.xy;
+      }
+
+      // Crisp eye blinking (squash eye Y toward eye center height)
+      if (abs(pid - 4.0) < 0.4 || abs(pid - 5.0) < 0.4) {
+        float eyeRelY = local.y - 0.08;
+        local.y = 0.08 + eyeRelY * (1.0 - clamp(uEyeBlink, 0.0, 0.96) * 0.92);
+        local.x *= (1.0 + uEyeBlink * 0.14);
+      }
+
+      // Speech-synchronized mouth articulation (strictly driven by live audio!)
+      if (abs(pid - 9.0) < 0.4) {
+        float open = clamp(uMouthOpen, 0.0, 1.0);
+        local.y -= open * (0.048 + 0.025 * (1.0 - clamp(abs(local.x) / 0.16, 0.0, 1.0)));
+        local.x *= (1.0 + open * 0.18);
+      }
+
+      local.yz = rot2(uHeadPitch) * local.yz;
+      local.xz = rot2(uHeadYaw) * local.xz;
+      local.xy = rot2(uHeadRoll) * local.xy;
+      mp = uHeadCenter + local;
+    }
+
+    // Articulated left/right wing flapping around spine hinge
+    if (abs(pid - 12.0) < 0.4 || abs(pid - 13.0) < 0.4) {
+      float side = abs(pid - 12.0) < 0.4 ? -1.0 : 1.0;
+      float hingeX = side * 0.08;
+      float dx = mp.x - hingeX;
+      float angle = uWingFlap * 0.72 * side;
+      float c = cos(angle);
+      float s = sin(angle);
+      mp.x = hingeX + dx * c;
+      mp.z += abs(dx) * s * 0.85;
+      mp.y += abs(dx) * s * 0.25;
+    }
+
+    // Blooming flower petals open/close smoothly
+    if (abs(pid - 14.0) < 0.4) {
+      float rad = length(mp.xz);
+      float tilt = (uPetalOpen - 0.5) * 0.46;
+      mp.y -= rad * tilt * 0.55;
+      mp.xz *= (1.0 + (uPetalOpen - 0.5) * 0.24);
+    }
+
+    // Differential galactic spiral arm rotation
+    if (abs(pid - 16.0) < 0.4) {
+      float armR = length(mp.xz);
+      float ang = uSpiralSpin * (1.15 - min(0.55, armR * 0.24));
+      mp.xz = rot2(ang) * mp.xz;
+    }
+
+    // Ringed planet gentle axial tilt spin on rings & halo
+    if (abs(pid - 15.0) < 0.4) {
+      mp.xz = rot2(uPlanetSpin * 0.35) * mp.xz;
+    }
+    if (abs(pid - 17.0) < 0.4) {
+      mp.xz = rot2(uTime * 0.22) * mp.xz;
+    }
+
+    // Living flame upward flicker
+    if (abs(pid - 20.0) < 0.4) {
+      float hNorm = clamp((mp.y + 0.8) / 2.2, 0.0, 1.0);
+      mp.x += sin(uTime * 7.2 + mp.y * 4.5 + seed * 3.0) * 0.14 * hNorm * uFlameFlicker;
+      mp.z += cos(uTime * 6.4 + mp.y * 3.8 + seed * 2.0) * 0.11 * hNorm * uFlameFlicker;
+      mp.y += (uFlameFlicker - 0.5) * 0.18 * hNorm;
+    }
+
+    // Gentle whole-body bob & emotional joyful bounce while keeping feet grounded feel
+    mp.y += uBodyBob + uBodyBounce;
+
+    // Subtle organic fur/energy sparkle micro-drift on morphed atoms (tiny so panda stays crisp!)
+    mp += aTargetNormal * (0.008 * sin(uTime * 2.3 + seed * 6.0) * (1.0 + uAudioHigh * 1.4));
+
+    // Smooth identity-preserving curl transition from aFromPos -> animated mp
+    float arc = sin(mProg * 3.14159265);
+    vec3 curl = aTangent * arc * (0.28 + aSeed * 0.22);
+    vec3 morphedFromToTarget = mix(aFromPos, mp, mProg) + curl;
+
+    // Blend seamlessly between atomic sphere and morphed body
+    p = mix(pAtomic, morphedFromToTarget, mAmt);
 
     // GPU-side disintegration & full-page spreading physics
     float d = clamp(uDisintegration, 0.0, 1.0);
     float stagger = smoothstep(0.0, 1.0, clamp((d * 1.35) - aSeed * 0.35, 0.0, 1.0));
     float curvedD = stagger * stagger * (3.0 - 2.0 * stagger);
 
-    // Wide screen-space XY dispersion so atoms gracefully spread into every corner of the page
     vec3 spreadBias = vec3(2.35, 1.85, 1.15);
     vec3 radialOut = (aRadial * spreadBias) * (1.45 + aSeed * 2.5) * (1.0 + uDisintegrationStyle * 0.22);
     vec3 pageFloat = vec3(
@@ -134,9 +385,7 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
     vec3 vortexSpin = vec3(0.0);
     if (uDisintegrationStyle > 1.5) {
       float swirl = curvedD * (2.6 + aSeed * 3.0);
-      float cs = cos(swirl);
-      float sn = sin(swirl);
-      p.xz = mat2(cs, -sn, sn, cs) * p.xz;
+      p.xz = rot2(swirl) * p.xz;
       vortexSpin = aTangent * curvedD * (1.6 + aSeed * 2.1);
     } else if (uDisintegrationStyle > 0.5) {
       radialOut *= (1.22 + 0.48 * sin(seed * 3.0));
@@ -144,23 +393,21 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
     } else {
       vortexSpin = aTangent * curvedD * 0.72 * (0.5 + sin(uTime * 0.35 + seed) * 0.5);
     }
-
     p += (radialOut * curvedD) + vortexSpin + pageFloat;
-
-    // Smooth layered rotation (inner core spins slightly faster than outer halo)
-    float rotSpeed = aLayer < 0.5 ? 0.14 : (aLayer < 1.5 ? 0.09 : 0.05);
-    float rotAngle = uTime * rotSpeed * uVelocity;
-    float rc = cos(rotAngle);
-    float rs = sin(rotAngle);
-    p.xz = mat2(rc, -rs, rs, rc) * p.xz;
 
     vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
     float dist = max(1.2, -mvPosition.z);
 
-    // Razor-crisp luminous pinpoint atoms on the spherical membrane
+    // Slightly fuller plush pinpoint atoms when morphed into recognisable creatures/objects
+    float densityScale = clamp(0.84 + uDensity * 0.16, 0.72, 1.18);
     float layerScale = aLayer < 0.5 ? 0.78 : (aLayer < 1.5 ? 0.88 : (aLayer < 2.5 ? 0.96 : 0.65));
-    float pointSize = aSize * layerScale * uPointScale * uPixelRatio * (1.0 + uAudioHigh * 0.4 + curvedD * 0.3);
-    gl_PointSize = clamp((pointSize * 19.5) / dist, 1.35, 7.8);
+    float atomicSize = aSize * layerScale * densityScale;
+    float targetSizeScale = mix(aFromSize, aTargetSize, mProg);
+    float morphSize = max(0.88, targetSizeScale) * 1.38;
+    float effectiveSize = mix(atomicSize, morphSize, mAmt);
+
+    float pointSize = effectiveSize * uPointScale * uPixelRatio * (1.0 + uAudioHigh * 0.32 + curvedD * 0.3 + wRad * 0.14);
+    gl_PointSize = clamp((pointSize * mix(19.5, 25.0, mAmt)) / dist, 1.45, mix(8.2, 10.5, mAmt));
 
     gl_Position = projectionMatrix * mvPosition;
 
@@ -169,19 +416,24 @@ const ATOM_VERTEX_SHADER = /* glsl */ `
     vWaveCrest = clamp(0.5 + 0.5 * wave, 0.0, 1.0);
     vDepth = clamp(1.18 - (dist - 3.8) / 7.5, 0.25, 1.0);
     vDisintegrate = curvedD;
+    vMorphAmount = mAmt;
+    vMorphColor = mix(aFromColor, aTargetColor, mProg);
+    vMorphColorBlend = mix(aFromColorBlend, aTargetColorBlend, mProg);
+    vPartId = pid;
     vEnergy = clamp(
-      (0.62 + pulseGlow * 0.8 + vWaveCrest * 0.34 + uAudioEnergy * 0.55) *
+      (0.62 + pulseGlow * 0.82 + vWaveCrest * 0.36 + wRad * 0.18 + uAudioEnergy * 0.55) *
         uBrightness *
         (0.7 + uGlow * 0.32) *
         (1.0 - uSleepFade * 0.72),
       0.08,
-      1.75
+      1.82
     );
   }
 `;
 
 const ATOM_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uColorMain;
+  uniform vec3 uColorSecondary;
   uniform vec3 uColorCore;
   uniform vec3 uColorGlow;
   uniform vec3 uColorDisint;
@@ -193,31 +445,57 @@ const ATOM_FRAGMENT_SHADER = /* glsl */ `
   varying float vDepth;
   varying float vDisintegrate;
   varying float vWaveCrest;
+  varying vec3 vMorphColor;
+  varying float vMorphColorBlend;
+  varying float vMorphAmount;
+  varying float vPartId;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
 
-    // Crisp pinpoint nucleus + tight electric halo
-    float core = exp(-d * d * 36.0);
+    // Crisp pinpoint nucleus + tight luminous halo
+    float core = exp(-d * d * mix(36.0, 18.0, vMorphAmount * vMorphColorBlend));
     float halo = exp(-d * d * 9.5) * (0.32 + uGlow * 0.16);
     float shape = core * 1.05 + halo * 0.36;
 
-    // Deep sapphire to electric cyan/blue depth (richer blue, less white washout)
-    vec3 col = mix(uColorMain * 1.15, uColorGlow * 1.35, smoothstep(0.0, 2.0, vLayer) * 0.65);
-    col = mix(col, uColorGlow * 1.4, vWaveCrest * 0.35);
-    col = mix(col, uColorDisint, vDisintegrate * 0.55);
+    // Atomic identity colour
+    float gradMix = smoothstep(0.15, 0.88, vSeed) * 0.42;
+    vec3 atomicCol = mix(uColorMain * 1.15, uColorSecondary * 1.25, gradMix);
+    atomicCol = mix(atomicCol, uColorGlow * 1.32, smoothstep(0.0, 2.0, vLayer) * 0.52);
+    atomicCol = mix(atomicCol, uColorSecondary * 1.38, vWaveCrest * 0.3);
+    atomicCol = mix(atomicCol, uColorDisint, vDisintegrate * 0.55);
 
-    // Subtle crisp ice-blue pinpoint glint inside only the brightest membrane atoms
     float centerHot = smoothstep(0.62, 0.99, core) * (vLayer < 1.6 ? 0.36 : 0.24);
-    vec3 finalColor = mix(col, uColorCore, centerHot) * (0.95 + vEnergy * 0.72);
+    vec3 atomicFinal = mix(atomicCol, uColorCore, centerHot) * (0.95 + vEnergy * 0.72);
 
-    float layerAlpha = vLayer < 0.5 ? 0.26 : (vLayer < 1.5 ? 0.74 : (vLayer < 2.5 ? 0.66 : 0.32));
+    // Anatomical fur/surface colour (crisp contrast for black & white panda!)
+    float lum = dot(vMorphColor, vec3(0.299, 0.587, 0.114));
+    vec3 morphCol = vMorphColor;
+    // Give dark panda fur a subtle sapphire rim sheen so ears & eye patches stand out on matte black
+    if (lum < 0.22) {
+      morphCol = mix(morphCol, morphCol + uColorMain * 0.14, 0.35 + (1.0 - d * 2.0) * 0.18);
+    } else {
+      morphCol *= (0.94 + min(0.22, vEnergy * 0.12));
+    }
+
+    // Bright eye sparkle boost
+    bool isEye = abs(vPartId - 4.0) < 0.4 || abs(vPartId - 5.0) < 0.4;
+    if (isEye && vMorphAmount > 0.25) {
+      morphCol = mix(morphCol, vec3(0.95, 0.99, 1.0), 0.72);
+    }
+
+    float anatMix = clamp(vMorphAmount * vMorphColorBlend, 0.0, 1.0);
+    vec3 finalColor = mix(atomicFinal, morphCol, anatMix);
+
+    float layerAlpha = vLayer < 0.5 ? 0.28 : (vLayer < 1.5 ? 0.76 : (vLayer < 2.5 ? 0.66 : 0.34));
     float sparkle = 0.62 + 0.38 * sin(vSeed * 47.0);
-    float alpha = shape * layerAlpha * vDepth * sparkle * min(1.22, vEnergy);
+    float atomicAlpha = shape * layerAlpha * vDepth * sparkle * min(1.22, vEnergy);
+    float morphAlpha = clamp((core * 1.15 + halo * 0.42) * (lum < 0.22 ? 0.96 : 0.9), 0.0, 0.96);
 
-    gl_FragColor = vec4(finalColor, clamp(alpha, 0.0, 0.88));
+    float alpha = mix(atomicAlpha, morphAlpha, anatMix);
+    gl_FragColor = vec4(finalColor, clamp(alpha, 0.0, 0.96));
   }
 `;
 
@@ -318,25 +596,69 @@ export class AtomicParticleEngine {
   private currentWaveSpeed = 1.0;
   private currentGlow = 1.15;
   private currentAudio = 0;
+  private currentAudioBass = 0;
+  private currentAudioMid = 0;
+  private currentAudioHigh = 0;
+  private currentVoicePulse = 0;
   private pulsePhase = 0;
 
   // Reusable math objects (zero GC in loop)
   private readonly _colMain = new THREE.Color('#3b82f6');
+  private readonly _colSecondary = new THREE.Color('#7c3aed');
   private readonly _colCore = new THREE.Color('#e0f2fe');
-  private readonly _colGlow = new THREE.Color('#2563eb');
-  private readonly _colWave = new THREE.Color('#60a5fa');
+  private readonly _colGlow = new THREE.Color('#6d28d9');
+  private readonly _colWave = new THREE.Color('#7c3aed');
   private readonly _colOrbital = new THREE.Color('#60a5fa');
   private readonly _colDisint = new THREE.Color('#38bdf8');
   private readonly _targetCol = new THREE.Color();
 
   private activeParticleCount = 0;
   private stateRef: { current: AtomicEngineState };
+  private sampleAudioRef: { current?: () => Readonly<AudioMetricsFrame> };
+  private identityController: VISIONIdentityController;
   private onTelemetry?: (t: EngineTelemetry) => void;
+
+  // Infinite Morphology & One-Billion-Particle Architecture subsystems
+  private readonly shapeGenerator = new ShapeGenerationEngine();
+  private readonly universeManager = new ParticleUniverseManager();
+  private readonly gpuResources = new GPUResourceManager();
+  private readonly streamingEngine = new ParticleStreamingEngine();
+  private readonly lodController = new ParticleLODController();
+  private readonly budgetController = new PerformanceBudgetController('balanced');
+  private readonly motionEngine = new ProceduralMotionEngine();
+  private readonly speechMotion = new SpeechSynchronizedMotion();
+  private readonly transformMemory = new TransformationMemory();
+
+  // Reusable GPU morph target typed-array views
+  private basePositionsArr!: Float32Array;
+  private fromPosArr!: Float32Array;
+  private fromColorArr!: Float32Array;
+  private fromColorBlendArr!: Float32Array;
+  private fromSizeArr!: Float32Array;
+  private targetPosArr!: Float32Array;
+  private targetNormalArr!: Float32Array;
+  private targetColorArr!: Float32Array;
+  private targetColorBlendArr!: Float32Array;
+  private partIdArr!: Float32Array;
+  private targetSizeArr!: Float32Array;
+
+  // Live morph animation state
+  private targetMorphAmount = 0;
+  private currentMorphAmount = 0;
+  private targetMorphProgress = 1;
+  private currentMorphProgress = 1;
+  private currentHeadCenter = new THREE.Vector3(0, 0.58, 0.1);
+  private targetHasAnatomicalColors = false;
+  private lastTransformMs = 0;
+  private latestRenderedCount = 0;
   private shellMeshLines!: THREE.LineSegments;
   private shellMeshMat!: THREE.LineBasicMaterial;
   private orbitalLines: Array<{
     mat: THREE.ShaderMaterial;
     group: THREE.Group;
+    baseRotX: number;
+    baseRotY: number;
+    baseRotZ: number;
     speed: number;
     axis: THREE.Vector3;
     nodes: Array<{
@@ -360,9 +682,13 @@ export class AtomicParticleEngine {
     container: HTMLElement,
     stateRef: { current: AtomicEngineState },
     onTelemetry?: (t: EngineTelemetry) => void,
+    sampleAudioRef?: { current?: () => Readonly<AudioMetricsFrame> },
+    identityController?: VISIONIdentityController,
   ) {
     this.container = container;
     this.stateRef = stateRef;
+    this.sampleAudioRef = sampleAudioRef ?? {};
+    this.identityController = identityController ?? new VISIONIdentityController();
     this.onTelemetry = onTelemetry;
     this.isSoftwareGl = detectSoftwareWebGL();
 
@@ -397,9 +723,13 @@ export class AtomicParticleEngine {
 
     this.buildCoreGlow();
     this.buildShellConstellation();
+    this.budgetController.setTier(mapPresetToTier(stateRef.current.particleEngine.qualityPreset));
     this.buildParticleSystem(this.resolveParticleCount(stateRef.current.particleEngine.qualityPreset));
     this.buildOrbitalSystem();
     this.buildFlowingEnergyWaves();
+
+    // Real WebGPU feature probe (falls back honestly to WebGL2 if unavailable)
+    void this.universeManager.probeWebGPUSupport();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -411,6 +741,7 @@ export class AtomicParticleEngine {
     this.resizeObserver.observe(container);
 
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     this.lastTimestamp = performance.now();
     this.tick(this.lastTimestamp);
@@ -427,6 +758,14 @@ export class AtomicParticleEngine {
 
   private handleContextLost = (e: Event) => {
     e.preventDefault();
+  };
+
+  private handleContextRestored = () => {
+    if (this.disposed) return;
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+    this.handleResize();
   };
 
   private buildCoreGlow(): void {
@@ -602,6 +941,20 @@ export class AtomicParticleEngine {
       layers[i] = layer;
     }
 
+    // Allocate reusable infinite-morphology target & continuity buffers once per system size
+    this.basePositionsArr = positions;
+    this.fromPosArr = new Float32Array(positions);
+    this.fromColorArr = new Float32Array(count * 3);
+    this.fromColorBlendArr = new Float32Array(count);
+    this.fromSizeArr = new Float32Array(sizes);
+    this.targetPosArr = new Float32Array(positions);
+    this.targetNormalArr = new Float32Array(radials);
+    this.targetColorArr = new Float32Array(count * 3);
+    this.targetColorBlendArr = new Float32Array(count);
+    this.partIdArr = new Float32Array(count);
+    this.partIdArr.fill(PART_ID.body);
+    this.targetSizeArr = new Float32Array(sizes);
+
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('aRadial', new THREE.BufferAttribute(radials, 3));
@@ -609,7 +962,38 @@ export class AtomicParticleEngine {
     geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
     geometry.setAttribute('aLayer', new THREE.BufferAttribute(layers, 1));
+
+    geometry.setAttribute('aFromPos', new THREE.BufferAttribute(this.fromPosArr, 3));
+    geometry.setAttribute('aFromColor', new THREE.BufferAttribute(this.fromColorArr, 3));
+    geometry.setAttribute('aFromColorBlend', new THREE.BufferAttribute(this.fromColorBlendArr, 1));
+    geometry.setAttribute('aFromSize', new THREE.BufferAttribute(this.fromSizeArr, 1));
+    geometry.setAttribute('aTargetPos', new THREE.BufferAttribute(this.targetPosArr, 3));
+    geometry.setAttribute('aTargetNormal', new THREE.BufferAttribute(this.targetNormalArr, 3));
+    geometry.setAttribute('aTargetColor', new THREE.BufferAttribute(this.targetColorArr, 3));
+    geometry.setAttribute('aTargetColorBlend', new THREE.BufferAttribute(this.targetColorBlendArr, 1));
+    geometry.setAttribute('aPartId', new THREE.BufferAttribute(this.partIdArr, 1));
+    geometry.setAttribute('aTargetSize', new THREE.BufferAttribute(this.targetSizeArr, 1));
     geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 8);
+
+    const totalVertexBytes =
+      positions.byteLength +
+      radials.byteLength +
+      tangents.byteLength +
+      sizes.byteLength +
+      seeds.byteLength +
+      layers.byteLength +
+      this.fromPosArr.byteLength +
+      this.fromColorArr.byteLength +
+      this.fromColorBlendArr.byteLength +
+      this.fromSizeArr.byteLength +
+      this.targetPosArr.byteLength +
+      this.targetNormalArr.byteLength +
+      this.targetColorArr.byteLength +
+      this.targetColorBlendArr.byteLength +
+      this.partIdArr.byteLength +
+      this.targetSizeArr.byteLength;
+    this.gpuResources.recordAllocation('particle_vertex_buffers', totalVertexBytes);
+    this.latestRenderedCount = count;
 
     if (!this.particleMat) {
       this.particleMat = new THREE.ShaderMaterial({
@@ -627,16 +1011,42 @@ export class AtomicParticleEngine {
           uDisintegrationStyle: { value: 0 },
           uAudioEnergy: { value: 0 },
           uAudioBass: { value: 0 },
+          uAudioMid: { value: 0 },
           uAudioHigh: { value: 0 },
           uWaveAmp: { value: 1.0 },
           uWaveSpeed: { value: 1.0 },
           uInwardPull: { value: 0 },
           uPulsePhase: { value: 0 },
           uSleepFade: { value: 0 },
+          uShapeWeights0: { value: new THREE.Vector4(1, 0, 0, 0) },
+          uShapeWeights1: { value: new THREE.Vector4(0, 0, 0, 0) },
+          uMovementIntensity: { value: 1.0 },
+          uStability: { value: 0.94 },
+          uDensity: { value: 1.0 },
+          uWaveStructure: { value: 0.9 },
           uColorMain: { value: this._colMain.clone() },
+          uColorSecondary: { value: this._colSecondary.clone() },
           uColorCore: { value: this._colCore.clone() },
           uColorGlow: { value: this._colGlow.clone() },
           uColorDisint: { value: this._colDisint.clone() },
+          // Infinite morphology uniforms
+          uMorphAmount: { value: 0 },
+          uMorphProgress: { value: 1 },
+          uHeadCenter: { value: this.currentHeadCenter.clone() },
+          uHeadYaw: { value: 0 },
+          uHeadPitch: { value: 0 },
+          uHeadRoll: { value: 0 },
+          uEyeBlink: { value: 0 },
+          uMouthOpen: { value: 0 },
+          uWingFlap: { value: 0 },
+          uPetalOpen: { value: 0.5 },
+          uBreath: { value: 0 },
+          uBodyBob: { value: 0 },
+          uBodyBounce: { value: 0 },
+          uEarTwitch: { value: 0 },
+          uSpiralSpin: { value: 0 },
+          uPlanetSpin: { value: 0 },
+          uFlameFlicker: { value: 0.5 },
         },
         vertexShader: ATOM_VERTEX_SHADER,
         fragmentShader: ATOM_FRAGMENT_SHADER,
@@ -646,6 +1056,16 @@ export class AtomicParticleEngine {
     this.particlePoints = new THREE.Points(geometry, this.particleMat);
     this.particlePoints.frustumCulled = false;
     this.rootGroup.add(this.particlePoints);
+
+    // If a morph shape is already active when quality preset changes, re-stream seamlessly
+    const activeMorph = this.transformMemory.getCurrentShape();
+    if (activeMorph !== 'atomic_sphere' && !this.disposed) {
+      void this.morphToShape(activeMorph, {
+        customDescription: this.transformMemory.getCustomDescription(),
+        reason: 'Re-sampled for quality tier change',
+        source: 'system',
+      });
+    }
   }
 
   private buildOrbitalSystem(): void {
@@ -767,6 +1187,9 @@ export class AtomicParticleEngine {
       this.orbitalLines.push({
         mat,
         group,
+        baseRotX: spec.rotX,
+        baseRotY: spec.rotY,
+        baseRotZ: spec.rotZ,
         speed: spec.speed,
         axis: new THREE.Vector3(Math.sin(i * 0.8), 1, Math.cos(i * 0.8)).normalize(),
         nodes,
@@ -838,9 +1261,238 @@ export class AtomicParticleEngine {
   }
 
   public updateQualityPreset(preset: ParticleQualityPreset): void {
+    this.budgetController.setTier(mapPresetToTier(preset));
     const target = this.resolveParticleCount(preset);
     if (Math.abs(target - this.activeParticleCount) > 500) {
       this.buildParticleSystem(target);
+    }
+  }
+
+  public getActiveMorphShape(): MorphShapeId {
+    return this.transformMemory.getCurrentShape();
+  }
+
+  public getActiveMorphLabel(): string {
+    return this.transformMemory.getCurrentLabel();
+  }
+
+  public triggerWingFlap(): void {
+    this.motionEngine.triggerFlapBoost(1.5);
+  }
+
+  public getUniverseMetrics(): ParticleUniverseMetrics {
+    const allocatedCapacity = Math.max(
+      this.activeParticleCount,
+      this.gpuResources.getSnapshot().pooledCapacity,
+    );
+    return this.universeManager.buildMetrics({
+      allocatedCapacity,
+      residentGpuParticles: this.activeParticleCount,
+      activeSimulatedParticles: this.activeParticleCount,
+      renderedThisFrame: this.latestRenderedCount,
+      estimatedGpuMemoryBytes: this.gpuResources.getTotalBytes(),
+      qualityTier: this.budgetController.getTier(),
+      fps: this.budgetController.getAverageFps(),
+      lastTransformMs: this.lastTransformMs,
+    });
+  }
+
+  /**
+   * Smoothly morphs VISION's actual atomic particle body into any supported
+   * shape without spawning unrelated objects or interrupting speech/listening.
+   * Uses monotonic job-ID cancellation so rapid shape requests abort stale work cleanly.
+   */
+  public async morphToShape(
+    shapeId: MorphShapeId,
+    options?: {
+      customDescription?: string;
+      reason?: string;
+      source?: 'user' | 'voice' | 'ai' | 'system';
+      keepTalking?: boolean;
+      emotion?: EmotionId;
+      flapBoost?: boolean;
+    },
+  ): Promise<{
+    ok: boolean;
+    shapeId: MorphShapeId;
+    label: string;
+    cancelled?: boolean;
+    durationMs: number;
+    note?: string;
+  }> {
+    if (this.disposed) {
+      return {
+        ok: false,
+        shapeId: this.transformMemory.getCurrentShape(),
+        label: this.transformMemory.getCurrentLabel(),
+        durationMs: 0,
+      };
+    }
+
+    const job = this.transformMemory.beginTransformJob(shapeId);
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    if (shapeId === 'atomic_sphere') {
+      this.streamingEngine.cancelActive();
+      this.targetMorphAmount = 0;
+      this.targetHasAnatomicalColors = false;
+      this.transformMemory.restoreOriginal(
+        options?.source ?? 'user',
+        options?.reason ?? 'Returned to original atomic form',
+        options?.emotion ?? this.stateRef.current.visionEmotion,
+      );
+      this.transformMemory.finishJob(job.jobId);
+      const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      this.lastTransformMs = dt;
+      return {
+        ok: true,
+        shapeId: 'atomic_sphere',
+        label: MORPH_SHAPE_CATALOG.atomic_sphere.label,
+        durationMs: dt,
+      };
+    }
+
+    try {
+      const mesh = await this.shapeGenerator.generate(shapeId, {
+        customDescription: options?.customDescription,
+        signal: job.controller.signal,
+      });
+      if (!this.transformMemory.isCurrentJob(job.jobId) || this.disposed) {
+        return {
+          ok: false,
+          shapeId: this.transformMemory.getCurrentShape(),
+          label: this.transformMemory.getCurrentLabel(),
+          cancelled: true,
+          durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        };
+      }
+
+      const cloud = geometryToParticles(mesh, this.activeParticleCount, {
+        signal: job.controller.signal,
+      });
+      if (!this.transformMemory.isCurrentJob(job.jobId) || this.disposed) {
+        return {
+          ok: false,
+          shapeId: this.transformMemory.getCurrentShape(),
+          label: this.transformMemory.getCurrentLabel(),
+          cancelled: true,
+          durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        };
+      }
+
+      // Snapshot current displayed positions/colors into aFrom* for continuity!
+      const wasAtomic = this.currentMorphAmount < 0.08;
+      const pMix = THREE.MathUtils.clamp(this.currentMorphProgress, 0, 1);
+      for (let i = 0; i < this.activeParticleCount; i++) {
+        const i3 = i * 3;
+        if (wasAtomic) {
+          this.fromPosArr[i3] = this.basePositionsArr[i3];
+          this.fromPosArr[i3 + 1] = this.basePositionsArr[i3 + 1];
+          this.fromPosArr[i3 + 2] = this.basePositionsArr[i3 + 2];
+          this.fromColorArr[i3] = this._colMain.r;
+          this.fromColorArr[i3 + 1] = this._colMain.g;
+          this.fromColorArr[i3 + 2] = this._colMain.b;
+          this.fromColorBlendArr[i] = 0;
+          this.fromSizeArr[i] = 1.0;
+        } else {
+          this.fromPosArr[i3] = this.fromPosArr[i3] + (this.targetPosArr[i3] - this.fromPosArr[i3]) * pMix;
+          this.fromPosArr[i3 + 1] = this.fromPosArr[i3 + 1] + (this.targetPosArr[i3 + 1] - this.fromPosArr[i3 + 1]) * pMix;
+          this.fromPosArr[i3 + 2] = this.fromPosArr[i3 + 2] + (this.targetPosArr[i3 + 2] - this.fromPosArr[i3 + 2]) * pMix;
+          this.fromColorArr[i3] = this.fromColorArr[i3] + (this.targetColorArr[i3] - this.fromColorArr[i3]) * pMix;
+          this.fromColorArr[i3 + 1] = this.fromColorArr[i3 + 1] + (this.targetColorArr[i3 + 1] - this.fromColorArr[i3 + 1]) * pMix;
+          this.fromColorArr[i3 + 2] = this.fromColorArr[i3 + 2] + (this.targetColorArr[i3 + 2] - this.fromColorArr[i3 + 2]) * pMix;
+          this.fromColorBlendArr[i] =
+            this.fromColorBlendArr[i] +
+            (this.targetColorBlendArr[i] - this.fromColorBlendArr[i]) * pMix;
+          this.fromSizeArr[i] = this.fromSizeArr[i] + (this.targetSizeArr[i] - this.fromSizeArr[i]) * pMix;
+        }
+      }
+
+      const streamRes = await this.streamingEngine.streamCloudIntoBuffers(
+        cloud,
+        {
+          positions: this.targetPosArr,
+          normals: this.targetNormalArr,
+          colors: this.targetColorArr,
+          colorBlend: this.targetColorBlendArr,
+          partIds: this.partIdArr,
+          sizes: this.targetSizeArr,
+        },
+        {
+          chunkSize: this.isSoftwareGl ? 14_000 : 12_288,
+          signal: job.controller.signal,
+          yieldBetweenChunks: !this.isSoftwareGl && this.activeParticleCount > 24_000,
+        },
+      );
+
+      if (!streamRes.completed || !this.transformMemory.isCurrentJob(job.jobId) || this.disposed) {
+        return {
+          ok: false,
+          shapeId: this.transformMemory.getCurrentShape(),
+          label: this.transformMemory.getCurrentLabel(),
+          cancelled: true,
+          durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        };
+      }
+
+      const geo = this.particlePoints.geometry;
+      (geo.attributes.aFromPos as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aFromColor as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aFromColorBlend as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aFromSize as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aTargetPos as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aTargetNormal as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aTargetColor as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aTargetColorBlend as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aPartId as THREE.BufferAttribute).needsUpdate = true;
+      (geo.attributes.aTargetSize as THREE.BufferAttribute).needsUpdate = true;
+
+      this.currentHeadCenter.set(cloud.headCenter[0], cloud.headCenter[1], cloud.headCenter[2]);
+      this.currentMorphProgress = 0;
+      this.targetMorphProgress = 1;
+      this.targetMorphAmount = 1;
+      this.targetHasAnatomicalColors = Boolean(MORPH_SHAPE_CATALOG[shapeId]?.hasAnatomicalColors);
+
+      // Face the transformed character directly toward the viewer smoothly
+      this.targetRotY = 0;
+      this.targetRotX = shapeId === 'galaxy' ? 0.52 : shapeId === 'planet' ? 0.22 : 0.08;
+
+      if (options?.flapBoost) {
+        this.motionEngine.triggerFlapBoost(1.5);
+      }
+
+      const durationMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      this.lastTransformMs = durationMs;
+      this.transformMemory.commitShape({
+        toShape: shapeId,
+        source: options?.source ?? 'user',
+        reason: options?.reason ?? `Transformed into ${cloud.label}`,
+        durationMs,
+        keepTalking: options?.keepTalking,
+        emotionAtTime: options?.emotion ?? this.stateRef.current.visionEmotion,
+        customDescription: options?.customDescription,
+        label: cloud.label,
+      });
+      this.transformMemory.finishJob(job.jobId);
+
+      return {
+        ok: true,
+        shapeId,
+        label: cloud.label,
+        durationMs,
+        note: cloud.note,
+      };
+    } catch (err) {
+      this.transformMemory.finishJob(job.jobId);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      return {
+        ok: false,
+        shapeId: this.transformMemory.getCurrentShape(),
+        label: this.transformMemory.getCurrentLabel(),
+        cancelled: isAbort,
+        durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        note: err instanceof Error ? err.message : 'Transformation failed gracefully',
+      };
     }
   }
 
@@ -951,44 +1603,88 @@ export class AtomicParticleEngine {
     const animSpeed = state.particleEngine.animationSpeed || 1.0;
     this.elapsed += rawDt * animSpeed;
 
-    // Resolve emotion + user palette blending
+    // Unified identity & emotion/cognitive/audio state step (zero DOM deps, smooth damped interpolation)
     const activeEmotionId = state.emotion.manualEmotion ?? state.visionEmotion;
-    const emotionMap = resolveEmotionMapping(activeEmotionId, state.emotion.customOverrides);
-    const emotionEnabled = state.emotion.animationEnabled;
-    const emotionIntensity = emotionEnabled ? state.emotion.intensity : 0;
+    const emotionWeights: EmotionWeight[] =
+      state.emotion.manualEmotion
+        ? [{ id: state.emotion.manualEmotion, weight: 1 }]
+        : state.emotionWeights && state.emotionWeights.length > 0
+          ? state.emotionWeights
+          : [{ id: activeEmotionId, weight: 1 }];
 
-    const basePalette =
-      state.appearance.palette ?? COLOR_PRESETS[state.appearance.preset]?.palette ?? COLOR_PRESETS.electric_blue.palette;
+    const liveAudio = this.sampleAudioRef.current?.();
+    const voiceState: VoiceSessionState = state.voiceSessionState ?? 'idle';
+    const audioAnim = state.audioAnimation ?? {
+      enabled: true,
+      micReactive: true,
+      speakerReactive: true,
+      sensitivity: 1.0,
+      particleIntensity: 1.0,
+      waveIntensity: 1.0,
+      frequencyBandIntensity: 1.0,
+      idleIntensity: 1.0,
+    };
 
-    const blendedPalette =
-      state.appearance.emotionColorOverride && emotionEnabled
-        ? blendPalettes(
-            basePalette,
-            {
-              mainParticles: emotionMap.primaryColor,
-              particleGlow: emotionMap.secondaryColor,
-              energyWaves: emotionMap.waveColor,
-              orbitalTrails: emotionMap.primaryColor,
-            },
-            Math.min(0.85, state.appearance.colorBlending * emotionIntensity),
-          )
-        : basePalette;
+    const effectiveAudioFrame: AudioMetricsFrame | undefined = liveAudio
+      ? liveAudio
+      : state.audioEnergy > 0.001 || state.audioBass > 0.001 || state.audioMid > 0.001
+        ? {
+            rms: state.audioEnergy,
+            peak: state.audioEnergy,
+            low: state.audioBass,
+            mid: state.audioMid,
+            high: state.audioHigh,
+            intensity: state.audioEnergy,
+            voiceActive: state.audioEnergy > 0.05,
+            speechOnset: false,
+            silenceMs: 0,
+            source: 'output',
+          }
+        : undefined;
 
-    const colorAlpha = 1 - Math.exp(-state.appearance.transitionSpeed * rawDt);
+    const idStep = this.identityController.step(rawDt, {
+      emotions: emotionWeights,
+      emotionAnimationEnabled: state.emotion.animationEnabled,
+      emotionIntensity: state.emotion.intensity,
+      emotionColorOverride: state.appearance.emotionColorOverride,
+      colorBlending: state.appearance.colorBlending,
+      customEmotionOverrides: state.emotion.customOverrides,
+      operationalState: state.operationalState,
+      voiceSessionState: voiceState,
+      explicitCognitiveActivity: state.cognitiveActivity,
+      appearanceBrightness: state.appearance.brightness,
+      appearanceGlow: state.appearance.glowIntensity,
+      appearanceWaveIntensity: state.appearance.waveIntensity,
+      audioFrame: effectiveAudioFrame,
+      audioAnimation: audioAnim,
+    });
+
+    const phys = idStep.state;
+    const idAudio = idStep.audio;
+
+    // Smooth layered colours from unified identity palette
+    const colorAlpha = 1 - Math.exp(-Math.max(1.2, state.appearance.transitionSpeed) * rawDt);
     const lerpCol = (target: THREE.Color, hex: string) => {
       const rgb = hexToRgb(hex);
       this._targetCol.setRGB(rgb.r / 255, rgb.g / 255, rgb.b / 255);
       target.lerp(this._targetCol, colorAlpha);
     };
 
-    lerpCol(this._colMain, blendedPalette.mainParticles);
-    lerpCol(this._colCore, blendedPalette.particleCores);
-    lerpCol(this._colGlow, blendedPalette.particleGlow);
-    lerpCol(this._colOrbital, blendedPalette.orbitalTrails);
-    lerpCol(this._colWave, blendedPalette.energyWaves);
-    lerpCol(this._colDisint, blendedPalette.disintegration);
+    lerpCol(this._colMain, phys.palette.mainParticles);
+    lerpCol(this._colSecondary, phys.palette.energyWaves);
+    lerpCol(this._colCore, phys.palette.particleCores);
+    lerpCol(this._colGlow, phys.palette.particleGlow);
+    lerpCol(this._colOrbital, phys.palette.orbitalTrails);
+    lerpCol(this._colWave, phys.palette.energyWaves);
+    lerpCol(this._colDisint, phys.palette.disintegration);
 
-    // Determine operational targets
+    // Subtle warning tint only on active voice error state
+    if (voiceState === 'error') {
+      lerpCol(this._colMain, '#f97316');
+      lerpCol(this._colGlow, '#ef4444');
+    }
+
+    // Disintegration & full-page spreading physics combined with identity dispersion
     const op = state.operationalState;
     let targetDisint = 0;
     let disintStyle = 0;
@@ -1014,92 +1710,116 @@ export class AtomicParticleEngine {
         disintStyle = 2;
         break;
       default:
-        targetDisint = 0;
+        targetDisint = Math.max(0, phys.dispersion * 0.42);
     }
 
-    // Zoom-out subtle cosmic dispersion
     if (this.currentCameraZ > 7.2 && state.disintegrationMode === 'none') {
       targetDisint = Math.max(targetDisint, THREE.MathUtils.clamp((this.currentCameraZ - 7.2) / 3.2, 0, 0.55));
     }
 
-    let targetSleep = 0;
-    let targetInward = 0;
-    let opBrightness = 1.0;
-    let opVelocity = 1.0;
-    let opWaveAmp = 1.0;
+    const damp = (cur: number, tgt: number, k: number) => THREE.MathUtils.damp(cur, tgt, k, rawDt);
 
+    this.currentAudio = damp(this.currentAudio, idAudio.overallIntensity, 14.0);
+    this.currentAudioBass = damp(this.currentAudioBass, idAudio.coreExpansion, 12.0);
+    this.currentAudioMid = damp(this.currentAudioMid, idAudio.orbitalDrive, 15.0);
+    this.currentAudioHigh = damp(this.currentAudioHigh, idAudio.highShimmer, 16.0);
+    this.currentVoicePulse = idAudio.speechPulse;
+
+    const targetSleep = op === 'sleep' ? 1.0 : 0.0;
     if (op === 'sleep') {
-      targetSleep = 1.0;
-      targetDisint = Math.max(targetDisint, 0.72);
-      opBrightness = 0.36;
-      opVelocity = 0.25;
-      opWaveAmp = 0.2;
-    } else if (op === 'listening') {
-      targetInward = 0.24;
-      opBrightness = 1.24;
-      opWaveAmp = 1.3;
-    } else if (op === 'audio_received') {
-      targetInward = 0.36;
-      opBrightness = 1.32;
-      opVelocity = 1.4;
-      opWaveAmp = 1.4;
-    } else if (op === 'thinking') {
-      targetDisint = Math.max(targetDisint, 0.16);
+      targetDisint = Math.max(targetDisint, 0.68);
+    } else if (voiceState === 'interrupted') {
+      targetDisint = Math.max(targetDisint, 0.08);
+      disintStyle = 1;
+    } else if (phys.activeShape === 'vortex') {
       disintStyle = 2;
-      opVelocity = 1.45;
-      opWaveAmp = 1.25;
-      this.pulsePhase += rawDt * 2.2;
-    } else if (op === 'speaking') {
-      opBrightness = 1.22 + state.audioEnergy * 0.55;
-      opWaveAmp = 1.28 + state.audioEnergy * 0.95;
-      opVelocity = 1.18 + state.audioEnergy * 0.55;
     }
 
     const disintSpeed =
       targetDisint > this.currentDisintegration
         ? state.particleEngine.disintegrationSpeed * 1.8
-        : state.particleEngine.reconstructionSpeed * (state.reconstructionMode === 'rapid' ? 3.2 : state.reconstructionMode === 'slow' ? 0.9 : 1.7);
-
-    const damp = (cur: number, tgt: number, k: number) => THREE.MathUtils.damp(cur, tgt, k, rawDt);
+        : state.particleEngine.reconstructionSpeed *
+          (state.reconstructionMode === 'rapid' ? 3.2 : state.reconstructionMode === 'slow' ? 0.9 : 1.7) *
+          (0.75 + phys.reconstruction * 0.25);
 
     this.currentDisintegration = damp(this.currentDisintegration, targetDisint, disintSpeed);
     this.currentSleepFade = damp(this.currentSleepFade, targetSleep, state.particleEngine.sleepTransitionSpeed * 2.0);
-    this.currentInwardPull = damp(this.currentInwardPull, targetInward, 4.5);
-    this.currentAudio = damp(this.currentAudio, state.audioEnergy, 12.0);
+    this.currentInwardPull = damp(this.currentInwardPull, idStep.inwardPull, 4.5);
 
-    const emotionB = 1 + (emotionMap.brightness - 1) * emotionIntensity;
-    const emotionV = 1 + (emotionMap.velocity - 1) * emotionIntensity;
-    const emotionO = 1 + (emotionMap.orbitalSpeed - 1) * emotionIntensity;
-    const emotionWa = 1 + (emotionMap.waveAmplitude - 1) * emotionIntensity;
-    const emotionWs = 1 + (emotionMap.waveSpeed - 1) * emotionIntensity;
-    const emotionG = 1 + (emotionMap.glow - 1) * emotionIntensity;
+    this.currentBrightness = damp(this.currentBrightness, phys.brightness, 5.0);
+    this.currentVelocity = damp(this.currentVelocity, phys.particleVelocity, 4.6);
+    this.currentOrbitalSpeed = damp(this.currentOrbitalSpeed, phys.orbitalSpeed, 4.6);
+    this.currentWaveAmp = damp(this.currentWaveAmp, phys.waveIntensity, 4.6);
+    this.currentWaveSpeed = damp(this.currentWaveSpeed, phys.waveSpeed, 4.4);
+    this.currentGlow = damp(this.currentGlow, phys.glowIntensity, 4.6);
 
-    this.currentBrightness = damp(this.currentBrightness, state.appearance.brightness * emotionB * opBrightness, 3.2);
-    this.currentVelocity = damp(this.currentVelocity, emotionV * opVelocity, 3.2);
-    this.currentOrbitalSpeed = damp(this.currentOrbitalSpeed, emotionO * opVelocity, 3.2);
-    this.currentWaveAmp = damp(this.currentWaveAmp, state.appearance.waveIntensity * emotionWa * opWaveAmp, 3.4);
-    this.currentWaveSpeed = damp(this.currentWaveSpeed, emotionWs, 3.2);
-    this.currentGlow = damp(this.currentGlow, state.appearance.glowIntensity * emotionG, 3.2);
+    this.pulsePhase += rawDt * (idStep.pulseRate + this.currentAudio * 1.45 + this.currentAudioBass * 0.65);
 
-    this.pulsePhase += rawDt * (0.65 + this.currentAudio * 1.4);
+    // Smooth camera and rotation (slow auto-orbit gently pauses on frontal characters like panda)
+    const activeMorphShape = this.transformMemory.getCurrentShape();
+    const isMorphed = this.currentMorphAmount > 0.08;
+    const isFrontalCharacter =
+      activeMorphShape === 'panda' ||
+      activeMorphShape === 'face' ||
+      activeMorphShape === 'silhouette' ||
+      activeMorphShape === 'cat' ||
+      activeMorphShape === 'dog';
 
-    // Smooth camera and rotation
     this.currentCameraZ = damp(this.currentCameraZ, this.targetCameraZ, 6.0);
     if (!this.isDragging) {
-      this.targetRotY += rawDt * 0.045 * this.currentOrbitalSpeed;
+      if (isFrontalCharacter && this.targetMorphAmount > 0.5) {
+        // Gentle living sway facing the viewer so panda eyes/face stay always readable
+        const gentleFaceYaw = Math.sin(this.elapsed * 0.35) * 0.14;
+        this.targetRotY = damp(this.targetRotY, gentleFaceYaw, 2.0);
+      } else {
+        this.targetRotY += rawDt * 0.045 * this.currentOrbitalSpeed;
+      }
     }
     this.currentRotX = damp(this.currentRotX, this.targetRotX, 5.5);
     this.currentRotY = damp(this.currentRotY, this.targetRotY, 5.5);
 
     this.camera.position.z = this.currentCameraZ;
-    // Assembled sphere sits cleanly above the VISION wordmark; spreading centers across the whole card
-    const targetHeroY = THREE.MathUtils.lerp(0.92, 0.0, this.currentDisintegration);
+    const targetHeroY = THREE.MathUtils.lerp(
+      isFrontalCharacter && isMorphed ? 0.52 : 0.92,
+      0.0,
+      this.currentDisintegration,
+    );
     this.rootGroup.position.y = damp(this.rootGroup.position.y, targetHeroY, 4.0);
     this.rootGroup.rotation.x = this.currentRotX;
     this.rootGroup.rotation.y = this.currentRotY;
 
-    // Update particle uniforms
+    // Smooth morph transitions & shape-aware procedural animations + speech lip-sync
+    this.currentMorphAmount = damp(this.currentMorphAmount, this.targetMorphAmount, 2.8);
+    this.currentMorphProgress = damp(this.currentMorphProgress, this.targetMorphProgress, 3.0);
+
+    // Switch blending cleanly so dark panda ears/eye patches/limbs read crisply on matte black
+    const wantNormalBlend = this.currentMorphAmount > 0.12 && this.targetHasAnatomicalColors;
+    const desiredBlending = wantNormalBlend ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (this.particleMat.blending !== desiredBlending) {
+      this.particleMat.blending = desiredBlending;
+      this.particleMat.needsUpdate = true;
+    }
+
+    const speechDelta = this.speechMotion.step(
+      effectiveAudioFrame,
+      rawDt,
+      voiceState === 'speaking' || op === 'speaking',
+    );
+    const activeProfile =
+      MORPH_SHAPE_CATALOG[activeMorphShape]?.motionProfile ?? 'atomic';
+    const motionFrame = this.motionEngine.step({
+      profile: activeProfile,
+      time: this.elapsed,
+      dtSec: rawDt,
+      emotion: phys.primaryEmotion,
+      speech: speechDelta,
+      listening: voiceState === 'listening' || op === 'listening',
+    });
+
+    // Update particle shader uniforms including real 8-shape weight vectors + morph uniforms
+    const pGain = audioAnim.particleIntensity;
     const u = this.particleMat.uniforms;
+    const { w0, w1 } = idStep.encodedShapeWeights;
     u.uTime.value = this.elapsed;
     u.uPointScale.value = state.appearance.particleSize;
     u.uVelocity.value = this.currentVelocity;
@@ -1107,55 +1827,98 @@ export class AtomicParticleEngine {
     u.uGlow.value = this.currentGlow;
     u.uDisintegration.value = this.currentDisintegration;
     u.uDisintegrationStyle.value = disintStyle;
-    u.uAudioEnergy.value = this.currentAudio;
-    u.uAudioBass.value = state.audioBass;
-    u.uAudioHigh.value = state.audioHigh;
+    u.uAudioEnergy.value = this.currentAudio * pGain;
+    u.uAudioBass.value = this.currentAudioBass * pGain;
+    u.uAudioMid.value = this.currentAudioMid * pGain;
+    u.uAudioHigh.value = this.currentAudioHigh * pGain;
     u.uWaveAmp.value = this.currentWaveAmp;
     u.uWaveSpeed.value = this.currentWaveSpeed;
     u.uInwardPull.value = this.currentInwardPull;
     u.uPulsePhase.value = this.pulsePhase;
     u.uSleepFade.value = this.currentSleepFade;
+    u.uShapeWeights0.value.set(w0[0], w0[1], w0[2], w0[3]);
+    u.uShapeWeights1.value.set(w1[0], w1[1], w1[2], w1[3]);
+    u.uMovementIntensity.value = phys.movementIntensity;
+    u.uStability.value = phys.physicalStability;
+    u.uDensity.value = phys.particleDensity;
+    u.uWaveStructure.value = phys.waveStructure;
     u.uColorMain.value.copy(this._colMain);
+    u.uColorSecondary.value.copy(this._colSecondary);
     u.uColorCore.value.copy(this._colCore);
     u.uColorGlow.value.copy(this._colGlow);
     u.uColorDisint.value.copy(this._colDisint);
 
-    // Update core atmospheric rim glow
+    u.uMorphAmount.value = this.currentMorphAmount;
+    u.uMorphProgress.value = this.currentMorphProgress;
+    u.uHeadCenter.value.copy(this.currentHeadCenter);
+    u.uHeadYaw.value = motionFrame.headYaw;
+    u.uHeadPitch.value = motionFrame.headPitch;
+    u.uHeadRoll.value = motionFrame.headRoll;
+    u.uEyeBlink.value = motionFrame.eyeBlink;
+    u.uMouthOpen.value = motionFrame.mouthOpen;
+    u.uWingFlap.value = motionFrame.wingFlap;
+    u.uPetalOpen.value = motionFrame.petalOpen;
+    u.uBreath.value = motionFrame.breathPhase;
+    u.uBodyBob.value = motionFrame.bodyBob;
+    u.uBodyBounce.value = motionFrame.bodyBounce;
+    u.uEarTwitch.value = motionFrame.earTwitch;
+    u.uSpiralSpin.value = motionFrame.spiralSpin;
+    u.uPlanetSpin.value = motionFrame.planetSpin;
+    u.uFlameFlicker.value = motionFrame.flameFlicker;
+
+    // Fade core sphere glow & constellation mesh cleanly out when morphed into a character/object
+    const morphFade = 1 - THREE.MathUtils.clamp(this.currentMorphAmount * 1.15, 0, 1);
+    const formScale = THREE.MathUtils.clamp(phys.particleDistribution, 0.72, 1.38);
+    this.coreGlowMesh.scale.setScalar(formScale * (1 - this.currentInwardPull * 0.25));
     this.coreGlowMat.uniforms.uColorInner.value.copy(this._colMain);
     this.coreGlowMat.uniforms.uColorOuter.value.copy(this._colOrbital);
-    this.coreGlowMat.uniforms.uIntensity.value =
-      Math.max(0.05, 0.4 * this.currentGlow * (1 - this.currentDisintegration * 0.78) * (1 - this.currentSleepFade * 0.85));
+    this.coreGlowMat.uniforms.uIntensity.value = Math.max(
+      0.0,
+      0.4 *
+        morphFade *
+        this.currentGlow *
+        (1 - this.currentDisintegration * 0.72) *
+        (1 - this.currentSleepFade * 0.85),
+    );
 
-    // Update delicate shell constellation mesh (dissolves smoothly into pure atoms as sphere spreads)
-    const shellScale = 1 - this.currentInwardPull * 0.34 + this.currentDisintegration * 0.25;
+    const shellScale = formScale * (1 - this.currentInwardPull * 0.34) + this.currentDisintegration * 0.25;
     this.shellMeshLines.scale.setScalar(shellScale);
     this.shellMeshLines.rotation.y += rawDt * 0.08 * this.currentVelocity;
     this.shellMeshMat.color.copy(this._colOrbital);
     this.shellMeshMat.opacity = Math.max(
       0,
       (0.14 + this.currentAudio * 0.14) *
-        Math.max(0, 1 - this.currentDisintegration * 2.4) *
-        (1 - this.currentSleepFade * 0.85),
+        morphFade *
+        Math.max(0, 1 - this.currentDisintegration * 2.2) *
+        (1 - this.currentSleepFade * 0.85) *
+        (0.55 + phys.physicalStability * 0.45),
     );
 
-    // Update orbitals & orbiting luminous electron nodes
+    // Gently soften & widen orbitals when morphed so they frame rather than obscure the panda/shape
+    const orbMorphOpacity = THREE.MathUtils.lerp(1.0, 0.28, this.currentMorphAmount);
+    const orbMorphScale = THREE.MathUtils.lerp(1.0, 1.24, this.currentMorphAmount);
     this.orbitalGroup.visible = state.particleEngine.enableOrbitals;
     if (this.orbitalGroup.visible) {
-      for (const orb of this.orbitalLines) {
+      const orbScale = (0.84 + formScale * 0.16) * orbMorphScale;
+      const tiltVar = phys.orbitalConfig;
+      this.orbitalLines.forEach((orb, idx) => {
+        orb.group.scale.setScalar(orbScale);
         orb.group.rotateOnAxis(orb.axis, rawDt * orb.speed * this.currentOrbitalSpeed * 0.18);
+        if (tiltVar > 0.12) {
+          orb.group.rotation.x += Math.sin(this.elapsed * 0.55 + idx * 1.4) * rawDt * tiltVar * 0.18;
+        }
         orb.mat.uniforms.uTime.value = this.elapsed;
         orb.mat.uniforms.uColorWave.value.copy(this._colOrbital);
         orb.mat.uniforms.uColorCore.value.copy(this._colCore);
         orb.mat.uniforms.uAudioEnergy.value = this.currentAudio;
-        orb.mat.uniforms.uWaveAmp.value = 0.04 + this.currentAudio * 0.18;
+        orb.mat.uniforms.uWaveAmp.value = 0.04 + this.currentAudio * 0.18 + tiltVar * 0.05;
         orb.mat.uniforms.uWaveSpeed.value = this.currentWaveSpeed * 0.65;
         orb.mat.uniforms.uDisintegration.value = this.currentDisintegration;
         orb.mat.uniforms.uOpacity.value = Math.max(
           0,
-          (0.46 + this.currentGlow * 0.14) * (1 - this.currentSleepFade * 0.92),
+          (0.46 + this.currentGlow * 0.14) * orbMorphOpacity * (1 - this.currentSleepFade * 0.92),
         );
 
-        // Advance luminous electron spark nodes smoothly along each elliptical orbit
         for (const n of orb.nodes) {
           n.angle += rawDt * n.speed * this.currentOrbitalSpeed;
           const expand = 1 + this.currentDisintegration * 1.1;
@@ -1166,38 +1929,52 @@ export class AtomicParticleEngine {
         (orb.nodeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
         orb.nodeMat.uniforms.uColorNode.value.copy(this._colOrbital);
         orb.nodeMat.uniforms.uColorCore.value.copy(this._colCore);
-        orb.nodeMat.uniforms.uScale.value = 0.9 + this.currentAudio * 0.45;
+        orb.nodeMat.uniforms.uScale.value = 0.9 + this.currentAudio * 0.45 + this.currentVoicePulse * 0.25;
         orb.nodeMat.uniforms.uOpacity.value = Math.max(
           0,
-          0.95 * (1 - this.currentSleepFade * 0.9),
+          0.95 * orbMorphOpacity * (1 - this.currentSleepFade * 0.9),
         );
-      }
+      });
     }
 
-    // Update subtle inner energy ribbons
+    // Update subtle inner energy ribbons (softly faded when transformed)
     this.waveGroup.visible = state.particleEngine.enableWaves;
     if (this.waveGroup.visible) {
       for (const wv of this.waveLines) {
+        wv.group.scale.setScalar(formScale * orbMorphScale);
         wv.group.rotation.y += rawDt * wv.speed * this.currentWaveSpeed * 0.45;
         wv.group.rotation.x += rawDt * wv.speed * 0.12;
         wv.mat.uniforms.uTime.value = this.elapsed;
         wv.mat.uniforms.uColorWave.value.copy(this._colWave);
         wv.mat.uniforms.uColorCore.value.copy(this._colCore);
         wv.mat.uniforms.uAudioEnergy.value = this.currentAudio;
-        wv.mat.uniforms.uWaveAmp.value = this.currentWaveAmp * 0.65;
+        wv.mat.uniforms.uWaveAmp.value = this.currentWaveAmp * 0.65 * (0.75 + phys.waveStructure * 0.25);
         wv.mat.uniforms.uWaveSpeed.value = this.currentWaveSpeed;
         wv.mat.uniforms.uDisintegration.value = this.currentDisintegration;
         wv.mat.uniforms.uOpacity.value = Math.max(
           0,
-          (0.24 + this.currentGlow * 0.12) * (1 - this.currentSleepFade * 0.92),
+          (0.24 + this.currentGlow * 0.12) * morphFade * (1 - this.currentSleepFade * 0.92),
         );
       }
     }
 
+    // Real LOD drawRange enforcement & adaptive FPS budget recording
+    const instFps = Math.min(120, Math.round(1 / rawDt));
+    const budgetState = this.budgetController.recordFrame(instFps, this.isSoftwareGl);
+    const lod = this.lodController.compute({
+      residentCount: this.activeParticleCount,
+      activeSimulatedCount: this.activeParticleCount,
+      cameraDistance: this.currentCameraZ,
+      budgetFactor: budgetState.budgetFactor,
+      isMorphing: this.currentMorphProgress < 0.98,
+      inFrustum: true,
+    });
+    this.latestRenderedCount = lod.renderedThisFrame;
+    this.particlePoints.geometry.setDrawRange(0, lod.renderedThisFrame);
+
     this.renderer.render(this.scene, this.camera);
 
-    // Throttled telemetry (~2Hz max, never 60Hz React updates)
-    const instFps = Math.min(120, Math.round(1 / rawDt));
+    // Throttled telemetry (~1.5Hz max, never 60Hz React updates)
     this.fpsSamples.push(instFps);
     if (this.fpsSamples.length > 20) this.fpsSamples.shift();
     if (this.onTelemetry && now - this.lastTelemetryTime > 650) {
@@ -1205,14 +1982,24 @@ export class AtomicParticleEngine {
       const avgFps = Math.round(
         this.fpsSamples.reduce((a, b) => a + b, 0) / Math.max(1, this.fpsSamples.length),
       );
+      const universeMetrics = this.getUniverseMetrics();
       this.onTelemetry({
         activeParticles: this.activeParticleCount,
-        targetCapacity: state.particleEngine.targetCapacity,
+        targetCapacity: universeMetrics.universeCapacity,
         fps: avgFps,
-        backend: 'WebGL2',
+        backend: universeMetrics.backend,
         isSoftwareGl: this.isSoftwareGl,
         disintegrationAmount: Number(this.currentDisintegration.toFixed(2)),
         zoomLevel: Number((5.4 / this.currentCameraZ).toFixed(2)),
+        activeShape: phys.activeShape,
+        colorProfile: phys.colorProfile,
+        primaryColor: phys.primaryColor,
+        secondaryColor: phys.secondaryColor,
+        transitionActive: phys.transitioning || this.currentMorphProgress < 0.95,
+        morphShape: activeMorphShape,
+        morphLabel: this.transformMemory.getCurrentLabel(),
+        morphAmount: Number(this.currentMorphAmount.toFixed(2)),
+        universeMetrics,
       });
     }
 
@@ -1225,6 +2012,9 @@ export class AtomicParticleEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.streamingEngine.cancelActive();
+    this.transformMemory.cancelActiveJob();
+    this.gpuResources.dispose();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
@@ -1236,6 +2026,7 @@ export class AtomicParticleEngine {
     dom.removeEventListener('touchstart', this.onTouchStart);
     dom.removeEventListener('touchmove', this.onTouchMove);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.particlePoints.geometry.dispose();
     this.particleMat.dispose();

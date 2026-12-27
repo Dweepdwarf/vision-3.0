@@ -14,17 +14,31 @@ import {
   Plus,
   RotateCw,
   Search,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
-import type { BookmarkItem, BrowserSettings, BrowserTab } from '../types/vision';
-import { normalizeBrowserInput } from '../utils/urlSecurity';
-
-interface SearchResultItem {
-  title: string;
-  url: string;
-  snippet: string;
-}
+import type {
+  AISearchResult,
+  BookmarkItem,
+  BrowserSearchPayload,
+  BrowserSettings,
+  BrowserTab,
+  DeepResearchProgressState,
+  PageAskAction,
+  PageAskResult,
+  SearchSourceItem,
+  SearchVertical,
+} from '../types/vision';
+import {
+  buildGoogleVerticalUrl,
+  isSafeHttpUrl,
+  normalizeBrowserInput,
+} from '../utils/urlSecurity';
+import {
+  SearchIntelligencePanel,
+  type IntelligenceTabMode,
+} from './SearchIntelligencePanel';
 
 interface BrowserPanelProps {
   tabs: BrowserTab[];
@@ -50,7 +64,9 @@ interface BrowserPanelProps {
   onToggleBookmark: (url: string, title: string) => void;
   onToggleRenderMode: (tabId: string) => void;
   onOpenBrowserSettings: () => void;
-  searchResultsByTab: Record<string, { query: string; results: SearchResultItem[]; error?: string }>;
+  onOpenSecrets: () => void;
+  aiOnline: boolean;
+  searchResultsByTab: Record<string, BrowserSearchPayload>;
   pageHtmlByTab: Record<
     string,
     {
@@ -63,6 +79,27 @@ interface BrowserPanelProps {
       iframeBlocked?: boolean;
     }
   >;
+  // VISION Search Intelligence props
+  intelligenceOpen: boolean;
+  intelligenceMode: IntelligenceTabMode;
+  onToggleIntelligence: (open: boolean, mode?: IntelligenceTabMode) => void;
+  onChangeIntelligenceMode: (mode: IntelligenceTabMode) => void;
+  aiSearchResult: AISearchResult | null;
+  aiSearchLoading: boolean;
+  aiSearchError: string | null;
+  onRunAISearch: (query: string, followUpInstruction?: string) => void;
+  onOpenAllSources: (sources: SearchSourceItem[]) => void;
+  pageAskResult: PageAskResult | null;
+  pageAskLoading: boolean;
+  pageAskError: string | null;
+  onAskAboutPage: (params: {
+    action: PageAskAction;
+    question?: string;
+    selectedParagraph?: string;
+  }) => void;
+  researchState: DeepResearchProgressState;
+  onStartResearch: (objective: string) => void;
+  onCancelResearch: () => void;
 }
 
 function TabFavicon({ src, isLoading }: { src?: string; isLoading?: boolean }) {
@@ -174,15 +211,40 @@ export function BrowserPanel({
   onToggleBookmark,
   onToggleRenderMode,
   onOpenBrowserSettings,
+  onOpenSecrets,
+  aiOnline,
   searchResultsByTab,
   pageHtmlByTab,
+  intelligenceOpen,
+  intelligenceMode,
+  onToggleIntelligence,
+  onChangeIntelligenceMode,
+  aiSearchResult,
+  aiSearchLoading,
+  aiSearchError,
+  onRunAISearch,
+  onOpenAllSources,
+  pageAskResult,
+  pageAskLoading,
+  pageAskError,
+  onAskAboutPage,
+  researchState,
+  onStartResearch,
+  onCancelResearch,
 }: BrowserPanelProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const [addressValue, setAddressValue] = useState(activeTab?.displayUrl ?? '');
   const [startSearch, setStartSearch] = useState('');
+  const [startMode, setStartMode] = useState<'google' | 'ai'>('google');
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  // Live Google search autocomplete state
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(-1);
+  const addressFocusedRef = useRef(false);
 
   const viewAnchorRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
@@ -242,7 +304,47 @@ export function BrowserPanel({
       window.removeEventListener('resize', syncBounds);
       window.removeEventListener('scroll', syncBounds, true);
     };
-  }, [isElectronMode, activeTab?.id, activeTab?.url, activeTab?.error, hideNativeView, isFullscreen, findOpen]);
+  }, [
+    isElectronMode,
+    activeTab?.id,
+    activeTab?.url,
+    activeTab?.error,
+    hideNativeView,
+    isFullscreen,
+    findOpen,
+    intelligenceOpen,
+  ]);
+
+  // Debounced Google autocomplete suggestions when typing in address bar
+  useEffect(() => {
+    if (!addressFocusedRef.current) return;
+    const trimmed = addressValue.trim();
+    if (trimmed.length < 2 || /^https?:\/\//i.test(trimmed)) {
+      setSuggestions([]);
+      setSuggestOpen(false);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/browser/suggest?q=${encodeURIComponent(trimmed)}`);
+        if (!res.ok) return;
+        const json = (await res.json()) as { suggestions?: string[] };
+        const items = Array.isArray(json.suggestions) ? json.suggestions : [];
+        if (addressFocusedRef.current && items.length > 0) {
+          setSuggestions(items);
+          setSuggestOpen(true);
+          setSuggestIdx(-1);
+        } else {
+          setSuggestions([]);
+          setSuggestOpen(false);
+        }
+      } catch {
+        setSuggestions([]);
+        setSuggestOpen(false);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [addressValue]);
 
   // Hide native view when unmounting
   useEffect(() => {
@@ -449,15 +551,87 @@ export function BrowserPanel({
             ref={addressInputRef}
             type="text"
             value={addressValue}
-            onChange={(e) => setAddressValue(e.target.value)}
-            onBlur={(e) => {
-              e.currentTarget.scrollLeft = 0;
+            onFocus={() => {
+              addressFocusedRef.current = true;
             }}
-            placeholder="Search or enter URL"
+            onChange={(e) => setAddressValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (!suggestOpen || suggestions.length === 0) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSuggestIdx((prev) => (prev + 1) % suggestions.length);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSuggestIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+              } else if (e.key === 'Escape') {
+                setSuggestOpen(false);
+                setSuggestIdx(-1);
+              } else if (e.key === 'Enter' && suggestIdx >= 0) {
+                e.preventDefault();
+                const picked = suggestions[suggestIdx];
+                setAddressValue(picked);
+                setSuggestOpen(false);
+                onNavigateTab(activeTab.id, normalizeBrowserInput(picked, browserSettings.searchEngine));
+              }
+            }}
+            onBlur={(e) => {
+              addressFocusedRef.current = false;
+              e.currentTarget.scrollLeft = 0;
+              window.setTimeout(() => setSuggestOpen(false), 140);
+            }}
+            placeholder={`Search ${browserSettings.searchEngine === 'google' ? 'Google' : browserSettings.searchEngine} or enter URL`}
             aria-label="Browser address bar"
+            autoComplete="off"
             className="h-8 w-full rounded-full border border-slate-500/22 bg-[#04070d] pl-7 pr-2.5 font-mono-tabular text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-blue-400/50"
           />
+          {suggestOpen && suggestions.length > 0 && (
+            <ul
+              role="listbox"
+              aria-label="Search suggestions"
+              className="absolute left-0 right-0 top-9 z-30 overflow-hidden rounded-xl border border-slate-500/25 bg-[#080e1a] py-1 shadow-xl"
+            >
+              {suggestions.map((item, idx) => (
+                <li key={item} role="option" aria-selected={idx === suggestIdx}>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setAddressValue(item);
+                      setSuggestOpen(false);
+                      onNavigateTab(
+                        activeTab.id,
+                        normalizeBrowserInput(item, browserSettings.searchEngine),
+                      );
+                    }}
+                    className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] transition-colors ${
+                      idx === suggestIdx
+                        ? 'bg-blue-500/20 text-white'
+                        : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                    }`}
+                  >
+                    <Search className="h-3 w-3 shrink-0 text-slate-500" />
+                    <span className="truncate">{item}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </form>
+
+        <button
+          type="button"
+          onClick={() => onToggleIntelligence(!intelligenceOpen, activeTab.url !== 'about:vision' && !searchData ? 'page_ask' : 'ai_search')}
+          aria-label="Toggle VISION search intelligence"
+          title="VISION AI Search, Ask Page & Deep Research"
+          className={`flex h-6.5 items-center gap-1 shrink-0 rounded-full px-2 text-[10.5px] font-medium transition-colors ${
+            intelligenceOpen
+              ? 'bg-indigo-500/25 text-indigo-100 border border-indigo-400/35'
+              : 'text-indigo-300/90 hover:bg-slate-800/70 hover:text-indigo-100 border border-transparent'
+          }`}
+        >
+          <Sparkles className="h-3 w-3" />
+          <span className="hidden sm:inline">VISION</span>
+        </button>
 
         <button
           type="button"
@@ -556,27 +730,91 @@ export function BrowserPanel({
         </div>
       )}
 
+      {/* Collapsible VISION AI Search / Ask Page / Deep Research Panel */}
+      {intelligenceOpen && (
+        <SearchIntelligencePanel
+          mode={intelligenceMode}
+          onChangeMode={onChangeIntelligenceMode}
+          onClose={() => onToggleIntelligence(false)}
+          aiOnline={aiOnline}
+          onOpenSecrets={onOpenSecrets}
+          activeUrl={activeTab.url}
+          activeTitle={activeTab.title}
+          currentQuery={searchData?.query ?? ''}
+          aiSearchResult={aiSearchResult}
+          aiSearchLoading={aiSearchLoading}
+          aiSearchError={aiSearchError}
+          onRunAISearch={onRunAISearch}
+          onOpenSource={(url, newTab) => {
+            if (!isSafeHttpUrl(url)) return;
+            if (newTab) onNewTab(url);
+            else onNavigateTab(activeTab.id, url);
+          }}
+          onOpenAllSources={onOpenAllSources}
+          pageAskResult={pageAskResult}
+          pageAskLoading={pageAskLoading}
+          pageAskError={pageAskError}
+          onAskAboutPage={onAskAboutPage}
+          researchState={researchState}
+          onStartResearch={onStartResearch}
+          onCancelResearch={onCancelResearch}
+        />
+      )}
+
       {/* Viewport */}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-[#03050a]">
         {activeTab.url === 'about:vision' ? (
           <div className="vision-scroll flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8">
-            <div className="w-full max-w-md space-y-6">
+            <div className="w-full max-w-md space-y-5">
               <div className="space-y-1.5 text-center">
                 <h2 className="font-display text-xl font-medium tracking-[0.06em] text-white">
                   Browser
                 </h2>
                 <p className="text-xs text-slate-400">
                   {isElectronMode
-                    ? 'Embedded Chromium is active. Search or open any website inside VISION.'
-                    : 'Search the live web or open public sites directly inside VISION.'}
+                    ? 'Embedded Chromium is active. Google Search and websites open directly inside VISION.'
+                    : 'Google Search default, live web results, and VISION AI Search intelligence inside VISION.'}
                 </p>
+              </div>
+
+              <div className="flex items-center justify-center gap-1 rounded-full border border-slate-500/18 bg-[#070b14] p-0.5 text-[11px] w-fit mx-auto">
+                <button
+                  type="button"
+                  onClick={() => setStartMode('google')}
+                  className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                    startMode === 'google'
+                      ? 'bg-blue-500/22 text-blue-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Google Search
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStartMode('ai')}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition-colors ${
+                    startMode === 'ai'
+                      ? 'bg-indigo-500/25 text-indigo-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  AI Search
+                </button>
               </div>
 
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!startSearch.trim()) return;
-                  onNavigateTab(activeTab.id, startSearch.trim());
+                  const q = startSearch.trim();
+                  if (!q) return;
+                  if (startMode === 'ai') {
+                    onNavigateTab(activeTab.id, q);
+                    onToggleIntelligence(true, 'ai_search');
+                    onRunAISearch(q);
+                  } else {
+                    onNavigateTab(activeTab.id, q);
+                  }
                 }}
                 className="relative"
               >
@@ -585,7 +823,11 @@ export function BrowserPanel({
                   type="text"
                   value={startSearch}
                   onChange={(e) => setStartSearch(e.target.value)}
-                  placeholder="Search Google or enter a domain..."
+                  placeholder={
+                    startMode === 'ai'
+                      ? 'Ask VISION to search & synthesize sources...'
+                      : 'Search Google or enter a domain...'
+                  }
                   aria-label="Browser start search"
                   className="h-10 w-full rounded-full border border-slate-500/22 bg-[#080e1a] pl-10 pr-4 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-blue-400/50"
                 />
@@ -659,52 +901,179 @@ export function BrowserPanel({
             </button>
           </div>
         ) : searchData ? (
-          <div className="vision-scroll h-full space-y-4 overflow-y-auto px-5 py-4">
-            <div className="flex items-center justify-between border-b border-slate-500/12 pb-2.5">
-              <div>
-                <h3 className="text-sm font-medium text-slate-100">
-                  Web search: {searchData.query}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  {searchData.results.length} results retrieved inside VISION
-                </p>
+          <div className="vision-scroll h-full space-y-3 overflow-y-auto px-4 py-3.5">
+            <div className="space-y-2.5 border-b border-slate-500/12 pb-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="truncate text-sm font-medium text-slate-100">
+                    {searchData.query}
+                  </h3>
+                  <p className="text-[10.5px] text-slate-500">
+                    {searchData.results.length} results · {searchData.providerLabel}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleIntelligence(true, 'ai_search');
+                      onRunAISearch(searchData.query);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-indigo-400/30 bg-indigo-500/15 px-2 py-1 text-[10.5px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    AI Search
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleIntelligence(true, 'deep_research');
+                      onStartResearch(searchData.query);
+                    }}
+                    className="rounded-md border border-slate-500/20 px-2 py-1 text-[10.5px] text-slate-300 hover:text-white"
+                  >
+                    Deep Research
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRefresh(activeTab.id)}
+                    aria-label="Refresh search results"
+                    className="inline-flex items-center rounded-md border border-slate-500/20 p-1 text-slate-300 hover:text-white"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onRefresh(activeTab.id)}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-              >
-                <RotateCw className="h-3 w-3" />
-                Refresh
-              </button>
+
+              {/* Google Search Vertical Tabs */}
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'images', label: 'Images' },
+                    { id: 'news', label: 'News' },
+                    { id: 'videos', label: 'Videos' },
+                    { id: 'maps', label: 'Maps' },
+                  ] as Array<{ id: SearchVertical; label: string }>
+                ).map((v) => {
+                  const active = (searchData.vertical || 'all') === v.id;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() =>
+                        onNavigateTab(activeTab.id, buildGoogleVerticalUrl(searchData.query, v.id))
+                      }
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-blue-500/20 text-blue-200 border border-blue-400/30'
+                          : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {searchData.note && (
+                <div className="flex items-start gap-1.5 rounded-lg border border-slate-500/14 bg-[#070c17] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-slate-400">
+                  <Info className="mt-0.5 h-3 w-3 shrink-0 text-blue-400/80" />
+                  <span>{searchData.note}</span>
+                </div>
+              )}
             </div>
+
             {searchData.error && <p className="text-xs text-amber-300">{searchData.error}</p>}
             {searchData.results.length === 0 ? (
               <p className="text-xs text-slate-400">
                 No results were returned for this query. Try a different search term above.
               </p>
-            ) : (
-              <div className="space-y-3">
-                {searchData.results.map((r) => (
-                  <article
-                    key={r.url}
-                    className="rounded-xl border border-slate-500/12 bg-[#0a1020] p-3 transition-colors hover:border-blue-400/30"
-                  >
+            ) : searchData.vertical === 'images' && searchData.results.some((r) => r.thumbnailUrl || r.imageUrl) ? (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {searchData.results.map((r) => {
+                  const img = r.thumbnailUrl || r.imageUrl;
+                  if (!isSafeHttpUrl(r.url)) return null;
+                  return (
                     <button
+                      key={r.url}
                       type="button"
                       onClick={() => onNavigateTab(activeTab.id, r.url)}
-                      className="text-left text-[13px] font-medium text-blue-300 hover:text-blue-200 hover:underline"
+                      className="group overflow-hidden rounded-xl border border-slate-500/14 bg-[#0a1020] text-left transition-colors hover:border-blue-400/35"
                     >
-                      {r.title}
+                      {img && isSafeHttpUrl(img) ? (
+                        <img
+                          src={img}
+                          alt={r.title}
+                          referrerPolicy="no-referrer"
+                          className="h-28 w-full object-cover bg-[#04070d]"
+                        />
+                      ) : (
+                        <div className="flex h-28 items-center justify-center bg-[#04070d] text-[10px] text-slate-500">
+                          No preview
+                        </div>
+                      )}
+                      <div className="p-2">
+                        <div className="truncate text-[11px] font-medium text-slate-200 group-hover:text-blue-200">
+                          {r.title}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-500">{r.sourceName}</div>
+                      </div>
                     </button>
-                    <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-slate-500">
-                      {r.url}
-                    </div>
-                    {r.snippet && (
-                      <p className="mt-1.5 text-xs leading-relaxed text-slate-300">{r.snippet}</p>
-                    )}
-                  </article>
-                ))}
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {searchData.results.map((r, idx) => {
+                  if (!isSafeHttpUrl(r.url)) return null;
+                  return (
+                    <article
+                      key={`${r.url}-${idx}`}
+                      className="rounded-xl border border-slate-500/12 bg-[#0a1020] p-3 transition-colors hover:border-blue-400/30"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        {r.thumbnailUrl && isSafeHttpUrl(r.thumbnailUrl) && (
+                          <img
+                            src={r.thumbnailUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="h-14 w-20 shrink-0 rounded-lg object-cover bg-[#04070d]"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono-tabular text-[10px] text-slate-500">
+                              [{r.id ?? idx + 1}]
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onNavigateTab(activeTab.id, r.url)}
+                              className="truncate text-left text-[13px] font-medium text-blue-300 hover:text-blue-200 hover:underline"
+                            >
+                              {r.title}
+                            </button>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10.5px] text-slate-500">
+                            <span className="truncate font-mono-tabular max-w-[280px]">{r.url}</span>
+                            {r.publishedDate && (
+                              <span className="text-slate-400">· {r.publishedDate}</span>
+                            )}
+                            {r.duration && <span className="text-slate-400">· {r.duration}</span>}
+                            {typeof r.rating === 'number' && (
+                              <span className="text-amber-300">· ★ {r.rating}</span>
+                            )}
+                          </div>
+                          {(r.snippet || r.address) && (
+                            <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                              {r.address || r.snippet}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>
