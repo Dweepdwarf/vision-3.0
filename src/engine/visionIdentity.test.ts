@@ -29,7 +29,6 @@ import {
   PhysicalStateMemory,
 } from './PhysicalStateMemory';
 import { VISIONIdentityController } from './VISIONIdentityController';
-import { prepareTextForSpeech } from '../utils/voiceCommands';
 
 test('all 8 physical shapes exist and encode normalized GPU weight vectors', () => {
   assert.equal(PHYSICAL_SHAPE_IDS.length, 8);
@@ -172,12 +171,6 @@ test('expression markers are extracted cleanly and stripped from display, stream
   // Partial streaming marker must never leak
   const partial = 'I am calming down now. [[VISION_EXPRESSION:{"shape":"atom';
   assert.equal(stripExpressionMarkers(partial), 'I am calming down now.');
-
-  // Speech sanitizer strips markers as defense-in-depth
-  assert.equal(
-    prepareTextForSpeech(raw),
-    'I shifted to a crimson tone because we are diving into an intense problem.',
-  );
 });
 
 test('AudioReactiveController uses real frequency bands with zero randomness and respects source toggles', () => {

@@ -39,11 +39,6 @@ const PROVIDER_META: Record<
     credentialType: 'OpenRouter API Key',
     envKey: 'OPENROUTER_API_KEY',
   },
-  elevenlabs: {
-    label: 'ElevenLabs',
-    credentialType: 'ElevenLabs API Key',
-    envKey: 'ELEVENLABS_API_KEY',
-  },
   neon: {
     label: 'Neon PostgreSQL',
     credentialType: 'PostgreSQL Connection String',
@@ -64,7 +59,6 @@ const PROVIDER_META: Record<
 export const SECRET_PROVIDER_IDS: SecretProviderId[] = [
   'nvidia',
   'openrouter',
-  'elevenlabs',
   'neon',
   'serper',
   'brave_search',

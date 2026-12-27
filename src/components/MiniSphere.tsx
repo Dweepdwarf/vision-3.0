@@ -168,19 +168,24 @@ export function MiniSphere({
       }
       ctx.globalAlpha = 1;
 
-      if (!reduced) {
+      if (!reduced && op !== 'sleep') {
         rafId = window.setTimeout(() => {
           rafId = requestAnimationFrame(render);
         }, 42) as unknown as number;
       }
     };
 
-    rafId = requestAnimationFrame(render);
+    if (operationalState !== 'sleep' || reduced) {
+      rafId = requestAnimationFrame(render);
+    } else {
+      // Draw a single static dormant frame and pause loop
+      render(performance.now());
+    }
     return () => {
       cancelAnimationFrame(rafId);
       clearTimeout(rafId);
     };
-  }, [size]);
+  }, [size, operationalState]);
 
   return (
     <canvas

@@ -5,17 +5,21 @@ import {
   ChevronDown,
   History,
   Info,
+  MessageSquare,
+  Moon,
   PanelLeftClose,
   Pencil,
   Pin,
   PinOff,
   PlusCircle,
+  Power,
   Search,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Conversation } from '../types/vision';
+import type { Conversation, VoiceEngineState } from '../types/vision';
+import { formatVoiceEngineStateLabel } from '../engine/voice';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -29,6 +33,11 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void;
   onOpenSettings: () => void;
   onOpenAbout: () => void;
+  onOpenChatWorkspace: () => void;
+  chatWorkspaceActive: boolean;
+  voiceState: VoiceEngineState;
+  isAwake: boolean;
+  onToggleStandby: () => void;
   displayName: string;
   userEmail: string;
 }
@@ -47,6 +56,11 @@ export function Sidebar({
   onDeleteConversation,
   onOpenSettings,
   onOpenAbout,
+  onOpenChatWorkspace,
+  chatWorkspaceActive,
+  voiceState,
+  isAwake,
+  onToggleStandby,
   displayName,
   userEmail,
 }: SidebarProps) {
@@ -225,9 +239,6 @@ export function Sidebar({
             <span className="font-display text-[22px] font-medium tracking-[0.16em] text-white leading-none">
               VISION
             </span>
-            <div className="mt-1.5 flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
-            </div>
           </div>
         ) : (
           <button
@@ -269,6 +280,21 @@ export function Sidebar({
         >
           <PlusCircle className="h-4 w-4 shrink-0 text-slate-200" />
           {!collapsed && <span>New Chat</span>}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenChatWorkspace}
+          aria-label="Open Chat workspace"
+          title="Chat"
+          className={`flex h-9 items-center gap-2.5 rounded-xl transition-colors whitespace-nowrap ${
+            chatWorkspaceActive
+              ? 'bg-blue-500/18 text-blue-100 border border-blue-400/25'
+              : 'text-slate-300 hover:bg-slate-800/40 hover:text-white border border-transparent'
+          } ${collapsed ? 'justify-center px-0' : 'px-3 text-[13px]'}`}
+        >
+          <MessageSquare className="h-4 w-4 shrink-0 text-slate-400" />
+          {!collapsed && <span>Chat</span>}
         </button>
 
         <button
@@ -390,6 +416,27 @@ export function Sidebar({
 
       {/* Footer navigation & user profile */}
       <div className="relative z-10 px-2.5 pb-3 space-y-0.5">
+        <button
+          type="button"
+          onClick={onToggleStandby}
+          aria-label={isAwake ? 'Enter Standby' : 'Wake VISION'}
+          title={isAwake ? 'Assistant Awake — click for Standby' : 'Assistant in Standby — click to Wake'}
+          className={`flex h-9 w-full items-center gap-2.5 rounded-xl border transition-colors whitespace-nowrap mb-1 ${
+            isAwake
+              ? 'border-slate-500/15 bg-[#090f1d] text-slate-200 hover:border-blue-400/35'
+              : 'border-blue-400/35 bg-blue-500/15 text-blue-100 hover:bg-blue-500/25'
+          } ${collapsed ? 'justify-center px-0' : 'px-3 text-[12px]'}`}
+        >
+          {isAwake ? (
+            <Moon className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+          ) : (
+            <Power className="h-3.5 w-3.5 shrink-0 text-blue-300" />
+          )}
+          {!collapsed && (
+            <span className="truncate">{formatVoiceEngineStateLabel(voiceState)}</span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onOpenSettings}

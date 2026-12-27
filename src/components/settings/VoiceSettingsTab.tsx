@@ -1,1127 +1,841 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  AudioLines,
-  Captions,
+  CheckCircle2,
+  Cpu,
+  HardDrive,
+  Link2,
+  Loader2,
   Mic,
-  MicOff,
+  Play,
+  Power,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Square,
+  Terminal,
+  Trash2,
   Volume2,
-  VolumeX,
+  XCircle,
 } from 'lucide-react';
 import type {
-  CaptionMode,
-  CaptionPosition,
-  CaptionSize,
+  KokoroBridgeConfigSummary,
+  KokoroConnectionState,
+  KokoroServiceStatus,
+  KokoroVoiceEntry,
+  LocalSttStatus,
   VisionSettings,
-  VoiceSessionState,
+  VoiceRecognitionLanguage,
+  VoiceSttEngineMode,
 } from '../../types/vision';
-import { ELEVENLABS_MODELS } from '../../utils/defaults';
-import { listAudioInputDevices, VisionAudioEngine } from '../../engine/AudioEngine';
-import { VoiceCatalogueTab } from './VoiceCatalogueTab';
-
-import type { VoiceLatencySnapshot, VoicePrivacyStatus } from '../../engine/voice';
+import {
+  listAudioInputDevices,
+  type AudioInputDeviceInfo,
+  type SpeechRecognitionCapability,
+} from '../../engine/voice';
+import { VERIFIED_KOKORO_VOICES } from '../../utils/defaults';
 
 interface VoiceSettingsTabProps {
   settings: VisionSettings;
   onUpdateSettings: (updater: (prev: VisionSettings) => VisionSettings) => void;
-  onTestVoice: (text: string) => Promise<{ ok: boolean; error?: string }>;
-  onStopSpeaking: () => void;
-  voiceSessionState: VoiceSessionState;
-  voicePrivacyStatus?: VoicePrivacyStatus;
-  voiceLatency?: VoiceLatencySnapshot;
-  audioEngine: VisionAudioEngine | null;
+  kokoroStatus: KokoroServiceStatus | null;
+  localSttStatus?: LocalSttStatus | null;
+  bridgeConfig?: KokoroBridgeConfigSummary | null;
+  sttCapability?: SpeechRecognitionCapability | null;
+  onSaveBridgeConfig?: (params: {
+    serviceUrl: string;
+    authToken?: string;
+    clearToken?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onClearBridgeConfig?: () => Promise<{ ok: boolean; error?: string }>;
+  onRefreshKokoroStatus: () => Promise<void>;
+  onSetupKokoro: (voice?: string) => Promise<void>;
+  onUnloadKokoro: () => Promise<void>;
+  onPreviewVoice: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
+  onStopPreview: () => void;
 }
 
-type VoiceSubTab = 'catalogue' | 'activation' | 'speech' | 'captions';
+const CONNECTION_BADGE: Record<
+  KokoroConnectionState,
+  { label: string; className: string }
+> = {
+  connected: {
+    label: 'Connected',
+    className: 'border-emerald-400/35 bg-emerald-950/40 text-emerald-200',
+  },
+  starting: {
+    label: 'Starting',
+    className: 'border-sky-400/35 bg-sky-950/40 text-sky-200',
+  },
+  generating: {
+    label: 'Generating speech',
+    className: 'border-blue-400/35 bg-blue-950/40 text-blue-200',
+  },
+  disconnected: {
+    label: 'Disconnected',
+    className: 'border-slate-500/30 bg-slate-900/60 text-slate-300',
+  },
+  error: {
+    label: 'Error',
+    className: 'border-red-400/35 bg-red-950/40 text-red-200',
+  },
+};
 
 export function VoiceSettingsTab({
   settings,
   onUpdateSettings,
-  onTestVoice,
-  onStopSpeaking,
-  voiceSessionState,
-  voicePrivacyStatus,
-  voiceLatency,
-  audioEngine,
+  kokoroStatus,
+  localSttStatus = null,
+  bridgeConfig = null,
+  sttCapability = null,
+  onSaveBridgeConfig,
+  onClearBridgeConfig,
+  onRefreshKokoroStatus,
+  onSetupKokoro,
+  onUnloadKokoro,
+  onPreviewVoice,
+  onStopPreview,
 }: VoiceSettingsTabProps) {
-  const [subTab, setSubTab] = useState<VoiceSubTab>('catalogue');
-  const [microphones, setMicrophones] = useState<Array<{ id: string; label: string }>>([]);
-  const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
-  const [testingMic, setTestingMic] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
-  const [micPeak, setMicPeak] = useState(0);
-  const [micVad, setMicVad] = useState(false);
-  const [micStatus, setMicStatus] = useState<string | null>(null);
-  const meterTimerRef = useRef<number>(0);
-  const localTestEngineRef = useRef<VisionAudioEngine | null>(null);
-
-  const loadDevices = () => {
-    listAudioInputDevices().then(setMicrophones);
-  };
+  const kokoro = settings.voice.kokoro;
+  const [voices, setVoices] = useState<KokoroVoiceEntry[]>(VERIFIED_KOKORO_VOICES);
+  const [devices, setDevices] = useState<AudioInputDeviceInfo[]>([]);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [bridgeUrl, setBridgeUrl] = useState(bridgeConfig?.serviceUrl || 'http://127.0.0.1:8880');
+  const [bridgeToken, setBridgeToken] = useState('');
+  const [bridgeFeedback, setBridgeFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    loadDevices();
-    const onChange = () => loadDevices();
-    navigator.mediaDevices?.addEventListener?.('devicechange', onChange);
-    return () => {
-      navigator.mediaDevices?.removeEventListener?.('devicechange', onChange);
-      window.clearInterval(meterTimerRef.current);
-      if (localTestEngineRef.current) {
-        localTestEngineRef.current.stopMicrophone();
-        localTestEngineRef.current.dispose();
-        localTestEngineRef.current = null;
-      }
-    };
+    if (bridgeConfig?.serviceUrl) {
+      setBridgeUrl(bridgeConfig.serviceUrl);
+    }
+  }, [bridgeConfig?.serviceUrl]);
+
+  const refreshDevices = useCallback(async () => {
+    const list = await listAudioInputDevices();
+    setDevices(list);
   }, []);
 
-  const stopMicTest = () => {
-    window.clearInterval(meterTimerRef.current);
-    meterTimerRef.current = 0;
-    if (localTestEngineRef.current) {
-      localTestEngineRef.current.stopMicrophone();
-      localTestEngineRef.current.dispose();
-      localTestEngineRef.current = null;
+  useEffect(() => {
+    void refreshDevices();
+  }, [refreshDevices]);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/voice/voices')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { voices?: KokoroVoiceEntry[] } | null) => {
+        if (active && data?.voices && data.voices.length > 0) {
+          setVoices(data.voices);
+        }
+      })
+      .catch(() => {
+        // Keep verified built-in catalog
+      });
+    return () => {
+      active = false;
+    };
+  }, [kokoroStatus?.reachable]);
+
+  const englishVoices = voices.filter((v) => v.langCode === 'b' || v.langCode === 'a');
+  const hindiVoices = voices.filter((v) => v.langCode === 'h');
+  const connectionState: KokoroConnectionState =
+    kokoroStatus?.connectionState ??
+    (kokoroStatus?.generating
+      ? 'generating'
+      : kokoroStatus?.status === 'downloading' || kokoroStatus?.status === 'loading'
+        ? 'starting'
+        : kokoroStatus?.status === 'ready' || kokoroStatus?.reachable
+          ? 'connected'
+          : kokoroStatus?.status === 'error'
+            ? 'error'
+            : 'disconnected');
+  const badge = CONNECTION_BADGE[connectionState];
+
+  const handleAction = async (name: string, fn: () => Promise<void>) => {
+    setBusyAction(name);
+    setFeedback(null);
+    try {
+      await fn();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Action failed.',
+      });
+    } finally {
+      setBusyAction(null);
     }
-    setTestingMic(false);
-    setMicLevel(0);
-    setMicPeak(0);
-    setMicVad(false);
   };
 
-  const toggleMicTest = async () => {
-    if (testingMic) {
-      stopMicTest();
-      setMicStatus('Microphone test stopped.');
-      return;
+  const handlePreview = async () => {
+    setBusyAction('preview');
+    setFeedback(null);
+    const res = await onPreviewVoice(kokoro.voiceId);
+    setBusyAction(null);
+    if (res.ok) {
+      setFeedback({ type: 'ok', text: `Playing local preview with ${kokoro.voiceName}.` });
+    } else {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Unable to synthesize preview audio.',
+      });
     }
+  };
 
-    const engine = audioEngine ?? new VisionAudioEngine();
-    const createdLocal = !audioEngine;
-    if (createdLocal) localTestEngineRef.current = engine;
-
-    const res = await engine.startMicrophone({
-      deviceId: settings.voice.microphoneId,
-      echoCancellation: settings.voice.echoCancellation,
-      noiseSuppression: settings.voice.noiseSuppression,
-      autoGainControl: settings.voice.autoGainControl,
-      sensitivity: settings.voice.sensitivity,
+  const handleSaveBridge = async () => {
+    if (!onSaveBridgeConfig) return;
+    setBusyAction('bridge_save');
+    setBridgeFeedback(null);
+    const res = await onSaveBridgeConfig({
+      serviceUrl: bridgeUrl.trim(),
+      authToken: bridgeToken.trim() || undefined,
     });
-    if (!res.ok) {
-      setMicStatus(res.error ?? 'Could not access microphone.');
-      if (createdLocal) {
-        engine.dispose();
-        localTestEngineRef.current = null;
-      }
-      return;
+    setBusyAction(null);
+    if (res.ok) {
+      setBridgeToken('');
+      setBridgeFeedback({
+        type: 'ok',
+        text: 'Companion bridge saved on the server. Status refreshed.',
+      });
+    } else {
+      setBridgeFeedback({
+        type: 'err',
+        text: res.error || 'Failed to save companion bridge URL.',
+      });
     }
-
-    setTestingMic(true);
-    setMicStatus(
-      res.usingWorklet
-        ? 'Live input meter active (AudioWorklet + FFT).'
-        : 'Live input meter active (AnalyserNode FFT fallback).',
-    );
-    loadDevices();
-
-    window.clearInterval(meterTimerRef.current);
-    meterTimerRef.current = window.setInterval(() => {
-      const f = engine.sampleMetrics('mic');
-      setMicLevel(f.rms);
-      setMicPeak(f.peak);
-      setMicVad(f.voiceActive);
-    }, 65);
   };
 
-  const sliderRow = (
-    label: string,
-    value: number,
-    min: number,
-    max: number,
-    step: number,
-    onChange: (v: number) => void,
-    suffix = '',
-  ) => (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-xs">
-        <span className="text-slate-300">{label}</span>
-        <span className="font-mono-tabular text-slate-400">
-          {step >= 100 ? Math.round(value) : value.toFixed(step < 0.1 ? 2 : 1)}
-          {suffix}
-        </span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="vision-slider"
-      />
-    </div>
-  );
-
-  const toggleRow = (label: string, desc: string, checked: boolean, onChange: (v: boolean) => void) => (
-    <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-500/14 bg-[#060b16] px-3 py-2.5 text-xs cursor-pointer">
-      <div className="min-w-0">
-        <div className="font-medium text-slate-200">{label}</div>
-        <div className="mt-0.5 text-[10.5px] leading-snug text-slate-500">{desc}</div>
-      </div>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-4 w-4 shrink-0 accent-blue-500"
-      />
-    </label>
-  );
-
-  const v = settings.voice;
-  const anim = v.audioAnimation;
-  const cap = v.captions;
-  const rel = v.reliability;
-  const modelSupportsStyle = !/flash|monolingual/i.test(v.elevenLabs.modelId);
-
-  const tabs: Array<{ id: VoiceSubTab; label: string; icon: typeof Mic }> = [
-    { id: 'catalogue', label: 'Voice Catalogue', icon: AudioLines },
-    { id: 'activation', label: 'Activation & Mic', icon: Mic },
-    { id: 'speech', label: 'Speech & Sphere', icon: Volume2 },
-    { id: 'captions', label: 'Captions & Reliability', icon: Captions },
-  ];
+  const handleResetBridge = async () => {
+    if (!onClearBridgeConfig) return;
+    setBusyAction('bridge_reset');
+    setBridgeFeedback(null);
+    const res = await onClearBridgeConfig();
+    setBusyAction(null);
+    if (res.ok) {
+      setBridgeToken('');
+      setBridgeUrl('http://127.0.0.1:8880');
+      setBridgeFeedback({
+        type: 'ok',
+        text: 'Reset to local loopback (http://127.0.0.1:8880).',
+      });
+    } else {
+      setBridgeFeedback({
+        type: 'err',
+        text: res.error || 'Failed to reset bridge.',
+      });
+    }
+  };
 
   return (
-    <div className="space-y-5 max-w-2xl">
+    <div className="space-y-6 max-w-2xl text-xs">
       <div>
-        <h3 className="text-base font-semibold text-slate-100">Voice Intelligence &amp; Audio Engine</h3>
-        <p className="mt-1 text-xs text-slate-400">
-          Browse real ElevenLabs voices, tune wake-word activation and speech controls, and configure floating live captions and reliability.
+        <h3 className="text-base font-semibold text-slate-100">Local Voice · Kokoro-82M</h3>
+        <p className="mt-1 text-slate-400 leading-relaxed">
+          All spoken responses run locally through{' '}
+          <span className="font-mono-tabular text-slate-200">hexgrad/Kokoro-82M</span>.
+          No ElevenLabs, no paid cloud TTS, no character quotas, and no browser SpeechSynthesis fallback.
         </p>
       </div>
 
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-500/15 pb-3">
-        {tabs.map((t) => {
-          const Icon = t.icon;
-          const active = subTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id)}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-                active
-                  ? 'border-blue-400/45 bg-blue-500/18 text-blue-100'
-                  : 'border-slate-500/18 bg-[#080e1c] text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
+      {/* Live local engine status */}
+      <div className="rounded-xl border border-slate-500/20 bg-[#090f1e] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {connectionState === 'connected' || connectionState === 'generating' ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            ) : connectionState === 'error' ? (
+              <XCircle className="h-4 w-4 text-red-400" />
+            ) : (
+              <Cpu className="h-4 w-4 text-blue-400" />
+            )}
+            <span className="text-sm font-medium text-slate-100">Kokoro-82M Companion Status</span>
+          </div>
+
+          <span className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium ${badge.className}`}>
+            {badge.label}
+          </span>
+        </div>
+
+        <p className="text-[11.5px] text-slate-300 leading-relaxed">
+          {kokoroStatus?.message ||
+            'Checking Kokoro-82M companion service (loopback http://127.0.0.1:8880)…'}
+        </p>
+
+        {(kokoroStatus?.status === 'downloading' || kokoroStatus?.status === 'loading') && (
+          <div className="space-y-1">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full bg-blue-400 transition-[width] duration-300"
+                style={{ width: `${Math.max(4, Math.min(100, kokoroStatus.progress || 8))}%` }}
+              />
+            </div>
+            <div className="text-[10.5px] font-mono-tabular text-slate-400">
+              {Math.round(kokoroStatus.progress || 0)}%
+            </div>
+          </div>
+        )}
+
+        {kokoroStatus?.lastError && (
+          <div className="rounded-lg border border-red-500/25 bg-red-950/35 px-3 py-2 text-[11px] text-red-200 break-words">
+            {kokoroStatus.lastError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+          <div className="rounded-lg border border-slate-500/12 bg-[#050811] px-2.5 py-2">
+            <div className="text-slate-500">Device</div>
+            <div className="mt-0.5 font-mono-tabular text-slate-200 uppercase">
+              {kokoroStatus?.device || '—'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-500/12 bg-[#050811] px-2.5 py-2">
+            <div className="text-slate-500">GPU / VRAM</div>
+            <div className="mt-0.5 font-mono-tabular text-slate-200 truncate" title={kokoroStatus?.gpuName || ''}>
+              {kokoroStatus?.gpuName
+                ? `${kokoroStatus.vramMb ? `${kokoroStatus.vramMb} MB` : 'CUDA'}`
+                : 'CPU fallback'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-500/12 bg-[#050811] px-2.5 py-2">
+            <div className="text-slate-500">Mode / Cache</div>
+            <div className="mt-0.5 font-mono-tabular text-slate-200">
+              {kokoroStatus?.connectionMode === 'remote_https' ? 'HTTPS' : 'Loopback'}
+              {typeof kokoroStatus?.cacheEntries === 'number' ? ` · ${kokoroStatus.cacheEntries}` : ''}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-500/12 bg-[#050811] px-2.5 py-2">
+            <div className="text-slate-500">Last synth</div>
+            <div className="mt-0.5 font-mono-tabular text-slate-200">
+              {kokoroStatus?.lastLatencyMs ? `${kokoroStatus.lastLatencyMs} ms` : 'Not measured'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={Boolean(busyAction)}
+            onClick={() => void handleAction('setup', () => onSetupKokoro(kokoro.voiceId))}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+          >
+            {busyAction === 'setup' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Power className="h-3.5 w-3.5" />
+            )}
+            {kokoroStatus?.reachable ? 'Load Model' : 'Start / Load Local Service'}
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(busyAction)}
+            onClick={() => void handleAction('refresh', onRefreshKokoroStatus)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-200 hover:border-blue-400/40 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${busyAction === 'refresh' ? 'animate-spin' : ''}`} />
+            Check Status
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(busyAction) || !kokoroStatus?.reachable}
+            onClick={() => void handleAction('unload', onUnloadKokoro)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-300 hover:border-red-400/40 hover:text-red-200 disabled:opacity-40"
+          >
+            <Trash2 className="h-3 w-3" />
+            Unload VRAM
+          </button>
+        </div>
       </div>
 
-      {subTab === 'catalogue' && (
-        <VoiceCatalogueTab
-          settings={settings}
-          onUpdateSettings={onUpdateSettings}
-          audioEngine={audioEngine}
-        />
-      )}
+      {/* Secure Remote HTTPS Companion Bridge (for Google AI Studio preview -> Windows 11) */}
+      <div className="rounded-xl border border-slate-500/20 bg-[#090f1e] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-100 font-medium">
+            <Link2 className="h-4 w-4 text-sky-400" />
+            Windows 11 Companion Bridge (Optional HTTPS Tunnel)
+          </div>
+          {bridgeConfig?.authConfigured && (
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-300">
+              <ShieldCheck className="h-3 w-3" />
+              Token set ({bridgeConfig.maskedToken})
+            </span>
+          )}
+        </div>
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Google AI Studio&apos;s cloud preview cannot reach your PC&apos;s <span className="font-mono-tabular text-slate-300">127.0.0.1:8880</span> directly.
+          When running VISION locally on Windows 11, leave the default loopback address. To connect this remote preview to your Windows PC, expose your companion via an authenticated HTTPS tunnel (Cloudflare Tunnel or Tailscale Serve) and configure it below. Tokens stay strictly server-side.
+        </p>
 
-      {subTab === 'activation' && (
-        <div className="space-y-5">
-          {/* Wake word & activation */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-                Voice Activation &amp; Wake Word
-              </div>
-              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-950/35 px-2 py-0.5 text-[10px] text-emerald-300">
-                <ShieldCheck className="h-3 w-3" />
-                Local matching only
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1">
+            <span className="text-slate-300">Companion URL</span>
+            <input
+              type="url"
+              value={bridgeUrl}
+              onChange={(e) => setBridgeUrl(e.target.value)}
+              placeholder="https://kokoro.yourdomain.com"
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 font-mono-tabular text-[11px] text-slate-100 outline-none focus:border-blue-400/50"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300">Bearer auth token (server-side)</span>
+            <input
+              type="password"
+              value={bridgeToken}
+              onChange={(e) => setBridgeToken(e.target.value)}
+              placeholder={bridgeConfig?.authConfigured ? 'Leave blank to keep saved token' : 'Optional for loopback'}
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 font-mono-tabular text-[11px] text-slate-100 outline-none focus:border-blue-400/50"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={Boolean(busyAction) || !onSaveBridgeConfig}
+            onClick={() => void handleSaveBridge()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-400/35 bg-blue-500/18 px-3 text-xs font-medium text-blue-100 hover:bg-blue-500/28 disabled:opacity-50"
+          >
+            {busyAction === 'bridge_save' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Save &amp; Test Bridge
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(busyAction) || !onClearBridgeConfig || bridgeConfig?.isDefaultLoopback}
+            onClick={() => void handleResetBridge()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-300 hover:text-white disabled:opacity-40"
+          >
+            Reset to Loopback
+          </button>
+          {bridgeFeedback && (
+            <span className={bridgeFeedback.type === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+              {bridgeFeedback.text}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Microphone, Recognition & Interaction Mode */}
+      <div className="rounded-xl border border-slate-500/18 bg-[#090f1e] p-4 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-100 font-medium">
+            <Mic className="h-4 w-4 text-sky-400" />
+            Microphone &amp; Speech Input
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshDevices()}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 bg-[#050811] px-2 py-1 text-[10.5px] text-slate-300 hover:border-blue-400/40"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Refresh mics
+          </button>
+        </div>
+
+        <div className="rounded-lg border border-amber-400/25 bg-amber-950/20 px-3 py-2 text-[11px] leading-relaxed text-amber-100/95">
+          <span className="font-medium">
+            {sttCapability?.statusLabel ?? 'Manual Wake & Text Input (No Offline STT Installed)'}:
+          </span>{' '}
+          {sttCapability?.explanation ??
+            'No offline wake-word/STT runtime is installed in this browser preview. You can opt into the Browser Speech API below (not offline), or use manual Wake + text input with local Kokoro-82M TTS.'}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-500/18 bg-[#050811] px-3 py-2 text-[11px]">
+          <span className="text-slate-300">
+            Local Offline STT (<span className="font-mono-tabular text-slate-200">faster-whisper</span>)
+          </span>
+          {localSttStatus?.reachable && localSttStatus?.installed ? (
+            <span className="rounded border border-emerald-400/35 bg-emerald-950/40 px-2 py-0.5 text-[10.5px] font-medium text-emerald-200">
+              Connected &amp; Installed{localSttStatus.model ? ` (${localSttStatus.model})` : ''}
+            </span>
+          ) : localSttStatus?.reachable ? (
+            <span className="rounded border border-amber-400/35 bg-amber-950/40 px-2 py-0.5 text-[10.5px] font-medium text-amber-200">
+              Service Connected · Not Installed
+            </span>
+          ) : (
+            <span className="rounded border border-slate-500/30 bg-slate-900/60 px-2 py-0.5 text-[10.5px] font-medium text-slate-300">
+              Disconnected
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Microphone device</span>
+            <select
+              value={settings.voice.microphoneId || 'default'}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, microphoneId: e.target.value },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="default">System default microphone</option>
+              {devices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Voice interaction mode</span>
+            <select
+              value={settings.voice.operatingMode ?? 'always_on_wake'}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    operatingMode: e.target.value as 'always_on_wake' | 'continuous' | 'push_to_talk',
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="always_on_wake">Wake-word standby (&ldquo;VISION&rdquo;)</option>
+              <option value="continuous">Continuous conversation</option>
+              <option value="push_to_talk">Push-to-talk (manual mic)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Speech recognition engine</span>
+            <select
+              value={settings.voice.sttEngine ?? 'manual_only'}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    sttEngine: e.target.value as VoiceSttEngineMode,
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="manual_only">Manual Wake &amp; Text Only (Offline-Safe)</option>
+              <option value="browser_opt_in">Browser Speech API (Opt-In · NOT Offline)</option>
+            </select>
+            <span className="block text-[10.5px] text-slate-500">
+              Never silently enabled. Browser Speech API may route mic audio via your browser vendor.
+            </span>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Recognition language</span>
+            <select
+              value={settings.voice.recognitionLanguage ?? 'en-IN'}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    recognitionLanguage: e.target.value as VoiceRecognitionLanguage,
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              <option value="en-IN">English (India · en-IN)</option>
+              <option value="en-GB">English (UK · en-GB)</option>
+              <option value="en-US">English (US · en-US)</option>
+              <option value="hi-IN">Hindi (hi-IN)</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300">Microphone sensitivity (VAD)</span>
+              <span className="font-mono-tabular text-slate-400">
+                {Math.round((settings.voice.sensitivity ?? 0.65) * 100)}%
               </span>
             </div>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={settings.voice.sensitivity ?? 0.65}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, sensitivity: parseFloat(e.target.value) },
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {toggleRow(
-                'Enable wake-word listening',
-                'Listen locally for your wake phrase without sending continuous mic audio to cloud AI.',
-                v.wakeWordEnabled,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, wakeWordEnabled: checked },
-                  })),
-              )}
-              {toggleRow(
-                'Auto-listen after response',
-                'Smoothly re-enter listening mode after VISION finishes speaking.',
-                v.autoListenAfterResponse,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, autoListenAfterResponse: checked },
-                  })),
-              )}
-              {toggleRow(
-                'Wake acknowledgement chime',
-                'Play a brief subtle earcon when the wake phrase activates listening.',
-                v.voiceAcknowledgement,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, voiceAcknowledgement: checked },
-                  })),
-              )}
-              {toggleRow(
-                'Continuous conversation',
-                'Keep listening turn-by-turn without pressing the mic until you say standby or sleep.',
-                (v.operatingMode ?? (v.wakeWordEnabled ? 'always_on_wake' : v.mode)) === 'continuous' || v.mode === 'continuous',
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: {
-                      ...p.voice,
-                      mode: checked ? 'continuous' : 'push_to_talk',
-                      operatingMode: checked ? 'continuous' : (p.voice.wakeWordEnabled ? 'always_on_wake' : 'push_to_talk'),
-                    },
-                  })),
-              )}
-              {toggleRow(
-                'Mute microphone',
-                'Immediately disable all voice capture and wake-word monitoring.',
-                v.muted,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, muted: checked },
-                  })),
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Wake phrase</span>
-                <input
-                  type="text"
-                  value={v.wakePhrase}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, wakePhrase: e.target.value || 'VISION' },
-                    }))
-                  }
-                  placeholder="VISION"
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none focus:border-blue-400/50"
-                />
-              </label>
-
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Operating mode</span>
-                <select
-                  value={v.operatingMode ?? (v.wakeWordEnabled ? 'always_on_wake' : v.mode)}
-                  onChange={(e) => {
-                    const next = e.target.value as 'always_on_wake' | 'continuous' | 'push_to_talk';
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: {
-                        ...p.voice,
-                        operatingMode: next,
-                        mode: next === 'push_to_talk' ? 'push_to_talk' : 'continuous',
-                        wakeWordEnabled: next === 'always_on_wake',
-                      },
-                    }));
-                  }}
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="always_on_wake">Always-on wake word (local standby)</option>
-                  <option value="continuous">Continuous conversation</option>
-                  <option value="push_to_talk">Push-to-talk</option>
-                </select>
-              </label>
-
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Instant local acknowledgement phrase</span>
-                <input
-                  type="text"
-                  value={v.ackPhrase ?? 'Yes?'}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, ackPhrase: e.target.value || 'Yes?' },
-                    }))
-                  }
-                  placeholder="Yes?"
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none focus:border-blue-400/50"
-                />
-              </label>
-            </div>
-
-            {toggleRow(
-              'Instant local acknowledgement (zero cloud call)',
-              'Immediately respond locally with your acknowledgement phrase upon wake-word detection.',
-              v.localAckEnabled ?? true,
-              (checked) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, localAckEnabled: checked },
-                })),
-            )}
-
-            {sliderRow(
-              'Inactivity timeout before returning to standby',
-              v.inactivityTimeoutSec ?? 30,
-              10,
-              180,
-              5,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, inactivityTimeoutSec: Math.round(val) },
-                })),
-              ' s',
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-500/14 bg-[#050811] p-3 text-[11px]">
-              <div className="space-y-1">
-                <div className="flex items-center gap-1.5 font-medium text-emerald-300">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Privacy &amp; Standby Status
-                </div>
-                <p className="text-slate-400 leading-snug">
-                  {voicePrivacyStatus?.detail ??
-                    'Local wake-word matching only. Zero audio uploaded to cloud AI during standby.'}
-                </p>
-                <div className="text-[10.5px] text-slate-500 font-mono-tabular">
-                  Cloud standby bytes: {voicePrivacyStatus?.cloudAudioBytesDuringStandby ?? 0} B · Raw recordings: None
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="font-medium text-sky-300">Measured Latency (Hardware)</div>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-tabular text-[10.5px] text-slate-400">
-                  <span>Wake → Ack:</span>
-                  <span className="text-right text-slate-200">
-                    {voiceLatency?.wakeAckLatencyMs != null ? `${voiceLatency.wakeAckLatencyMs} ms` : '—'}
-                  </span>
-                  <span>Prompt → Token:</span>
-                  <span className="text-right text-slate-200">
-                    {voiceLatency?.firstTokenLatencyMs != null ? `${voiceLatency.firstTokenLatencyMs} ms` : '—'}
-                  </span>
-                  <span>Prompt → Audio:</span>
-                  <span className="text-right text-slate-200">
-                    {voiceLatency?.firstAudioLatencyMs != null ? `${voiceLatency.firstAudioLatencyMs} ms` : '—'}
-                  </span>
-                  <span>Barge-in Stop:</span>
-                  <span className="text-right text-slate-200">
-                    {voiceLatency?.interruptionLatencyMs != null ? `${voiceLatency.interruptionLatencyMs} ms` : '—'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {sliderRow(
-              'Silence timeout before auto-stop',
-              v.silenceTimeoutMs,
-              800,
-              6000,
-              100,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, silenceTimeoutMs: Math.round(val) },
-                })),
-              ' ms',
-            )}
-          </section>
-
-          {/* Microphone & Input Processing */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                <Mic className="h-3.5 w-3.5 text-sky-400" />
-                Microphone &amp; Sound Detection
-              </div>
-              <button
-                type="button"
-                onClick={loadDevices}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-500/20 px-2 py-1 text-[10.5px] text-slate-300 hover:text-white"
-              >
-                <RefreshCw className="h-3 w-3" />
-                Refresh
-              </button>
-            </div>
-
-            <label className="block space-y-1.5 text-xs">
-              <span className="text-slate-300">Audio input device</span>
-              <select
-                value={v.microphoneId}
-                onChange={(e) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, microphoneId: e.target.value },
-                  }))
-                }
-                className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-              >
-                {microphones.length === 0 && (
-                  <option value="default">System default microphone</option>
-                )}
-                {microphones.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {sliderRow(
-              'Input sensitivity (VAD threshold)',
-              v.sensitivity,
-              0.1,
-              1.0,
-              0.02,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, sensitivity: val },
-                })),
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {toggleRow(
-                'Echo cancellation',
-                'Prevents speaker output from triggering the mic.',
-                v.echoCancellation,
-                (checked) =>
-                  onUpdateSettings((p) => ({ ...p, voice: { ...p.voice, echoCancellation: checked } })),
-              )}
-              {toggleRow(
-                'Noise suppression',
-                'Filters steady ambient room and fan noise.',
-                v.noiseSuppression,
-                (checked) =>
-                  onUpdateSettings((p) => ({ ...p, voice: { ...p.voice, noiseSuppression: checked } })),
-              )}
-              {toggleRow(
-                'Auto gain control',
-                'Balances soft and loud microphone levels.',
-                v.autoGainControl,
-                (checked) =>
-                  onUpdateSettings((p) => ({ ...p, voice: { ...p.voice, autoGainControl: checked } })),
-              )}
-            </div>
-
-            <div className="rounded-lg border border-slate-500/14 bg-[#050811] p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-2">
-                  <span className="text-slate-300">Live microphone level</span>
-                  {testingMic && (
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        micVad
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {micVad ? 'Voice detected' : 'Quiet'}
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleMicTest}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
-                    testingMic
-                      ? 'border-red-400/40 bg-red-500/15 text-red-200 hover:bg-red-500/25'
-                      : 'border-blue-400/35 bg-blue-500/14 text-blue-200 hover:bg-blue-500/22'
-                  }`}
-                >
-                  {testingMic ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
-                  {testingMic ? 'Stop test' : 'Test mic'}
-                </button>
-              </div>
-              <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-900">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400 transition-[width] duration-75"
-                  style={{ width: `${Math.round(Math.min(100, micLevel * 100))}%` }}
-                />
-                {micPeak > 0.02 && (
-                  <div
-                    className="absolute top-0 h-full w-0.5 bg-white/80"
-                    style={{ left: `${Math.min(99, Math.round(micPeak * 100))}%` }}
-                  />
-                )}
-              </div>
-              {micStatus && <p className="text-[10.5px] text-slate-400">{micStatus}</p>}
-            </div>
-          </section>
+          <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2.5">
+            <span className="text-slate-200">Interrupt VISION when speaking (barge-in)</span>
+            <input
+              type="checkbox"
+              checked={settings.voice.interruptOnSpeech}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, interruptOnSpeech: e.target.checked },
+                }))
+              }
+              className="h-4 w-4 accent-blue-500"
+            />
+          </label>
         </div>
-      )}
+      </div>
 
-      {subTab === 'speech' && (
-        <div className="space-y-5">
-          {/* Speech synthesis tuning */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
+      {/* Voice selection */}
+      <div className="rounded-xl border border-slate-500/18 bg-[#090f1e] p-4 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Primary English voice</span>
+            <select
+              value={kokoro.voiceId}
+              onChange={(e) => {
+                const picked = voices.find((v) => v.id === e.target.value);
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    kokoro: {
+                      ...prev.voice.kokoro,
+                      voiceId: e.target.value,
+                      voiceName: picked?.name ?? e.target.value,
+                    },
+                  },
+                }));
+              }}
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              {englishVoices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} · {v.qualityGrade}
+                </option>
+              ))}
+            </select>
+            <span className="block text-[10.5px] text-slate-500">
+              {voices.find((v) => v.id === kokoro.voiceId)?.description}
+            </span>
+          </label>
+
+          <label className="space-y-1.5">
+            <span className="text-slate-300">Hindi voice (Devanagari script only)</span>
+            <select
+              value={kokoro.hindiVoiceId}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...prev.voice,
+                    kokoro: {
+                      ...prev.voice.kokoro,
+                      hindiVoiceId: e.target.value,
+                    },
+                  },
+                }))
+              }
+              className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-2.5 text-slate-100 outline-none focus:border-blue-400/50"
+            >
+              {hindiVoices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name}
+                </option>
+              ))}
+            </select>
+            <span className="block text-[10.5px] text-slate-500">
+              Used only when the reply contains Devanagari script (requires espeak-ng hi).
+            </span>
+          </label>
+        </div>
+
+        <p className="rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2 text-[10.5px] leading-relaxed text-slate-400">
+          Voice honesty note: <span className="font-mono-tabular text-slate-300">bm_george</span> (British Male) is the closest mature, calm, warm Kokoro-82M voice. Kokoro-82M does not ship a dedicated Indian English voice, and Hindi requires <span className="font-mono-tabular text-slate-300">espeak-ng</span> with Hindi language data.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                <Volume2 className="h-3.5 w-3.5 text-violet-300" />
-                Speech Output (ElevenLabs Primary)
-              </div>
-              <button
-                type="button"
-                onClick={() => setSubTab('catalogue')}
-                className="text-[11px] text-blue-400 hover:text-blue-300"
-              >
-                Browse catalogue →
-              </button>
+              <span className="text-slate-300">Speaking pace</span>
+              <span className="font-mono-tabular text-slate-400">{kokoro.speed.toFixed(2)}×</span>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Language (Speech &amp; Recognition)</span>
-                <select
-                  value={v.language}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, language: e.target.value as VisionSettings['voice']['language'] },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="en-US">English (en-US)</option>
-                  <option value="hi-IN">Hindi (hi-IN)</option>
-                  <option value="en-IN">Hindi-English / Hinglish (en-IN)</option>
-                </select>
-              </label>
-
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">ElevenLabs model</span>
-                <select
-                  value={v.elevenLabs.modelId}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: {
-                        ...p.voice,
-                        elevenLabs: { ...p.voice.elevenLabs, modelId: e.target.value },
-                      },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  {ELEVENLABS_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-400">Active Voice ID</span>
-                <input
-                  type="text"
-                  value={v.elevenLabs.voiceId}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: {
-                        ...p.voice,
-                        elevenLabs: { ...p.voice.elevenLabs, voiceId: e.target.value },
-                      },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 font-mono-tabular text-xs text-slate-100 outline-none"
-                />
-              </label>
-              <div className="flex flex-col justify-end pb-2 text-[11px] text-slate-400">
-                Selected voice: <span className="font-medium text-slate-200">{v.elevenLabs.voiceName}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {toggleRow(
-                'Auto-speak responses',
-                'Automatically speak assistant replies with ElevenLabs.',
-                v.autoSpeak,
-                (checked) => onUpdateSettings((p) => ({ ...p, voice: { ...p.voice, autoSpeak: checked } })),
-              )}
-              {toggleRow(
-                'Interrupt on speech (barge-in)',
-                'Stop speaking immediately when you speak or trigger the mic.',
-                v.interruptOnSpeech,
-                (checked) =>
-                  onUpdateSettings((p) => ({ ...p, voice: { ...p.voice, interruptOnSpeech: checked } })),
-              )}
-            </div>
-
-            {modelSupportsStyle &&
-              toggleRow(
-                'Speaker boost',
-                'Enhances similarity and vocal presence for the selected ElevenLabs model.',
-                v.elevenLabs.speakerBoost,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, speakerBoost: checked } },
-                  })),
-              )}
-
-            <div className="space-y-3 pt-1">
-              {sliderRow('Stability', v.elevenLabs.stability, 0, 1, 0.02, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, stability: val } },
-                })),
-              )}
-              {sliderRow('Similarity boost', v.elevenLabs.similarityBoost, 0, 1, 0.02, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, similarityBoost: val } },
-                })),
-              )}
-              {modelSupportsStyle ? (
-                sliderRow('Style', v.elevenLabs.style, 0, 1, 0.02, (val) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, style: val } },
-                  })),
-                )
-              ) : (
-                <div className="rounded-lg border border-slate-500/12 bg-[#060b16] px-3 py-2 text-[11px] text-slate-500">
-                  Style and speaker boost are not supported by <span className="font-mono-tabular text-slate-400">{v.elevenLabs.modelId}</span>. Switch to Multilingual v2 or Turbo v2.5 to enable them.
-                </div>
-              )}
-              {sliderRow(
-                'Speaking speed',
-                v.elevenLabs.speed,
-                0.7,
-                1.2,
-                0.02,
-                (val) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, elevenLabs: { ...p.voice.elevenLabs, speed: val } },
-                  })),
-                'x',
-              )}
-              {sliderRow(
-                'Audio volume',
-                v.outputVolume ?? 1.0,
-                0,
-                1.0,
-                0.02,
-                (val) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, outputVolume: val },
-                  })),
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={async () => {
-                  setVoiceMsg('Streaming ElevenLabs preview...');
-                  const res = await onTestVoice('Hello. I am VISION. How can I help you today?');
-                  setVoiceMsg(res.ok ? 'Playback started.' : (res.error ?? 'Voice test failed.'));
-                }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-400/30 bg-blue-500/15 px-3 text-xs font-medium text-blue-200 hover:bg-blue-500/25"
-              >
-                <Volume2 className="h-3.5 w-3.5" />
-                Test Active Voice
-              </button>
-              {voiceSessionState === 'speaking' && (
-                <button
-                  type="button"
-                  onClick={onStopSpeaking}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-400/35 bg-red-500/15 px-3 text-xs font-medium text-red-200 hover:bg-red-500/25"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  Stop speaking
-                </button>
-              )}
-              {voiceMsg && <span className="text-[11px] text-slate-400">{voiceMsg}</span>}
-            </div>
-          </section>
-
-          {/* Audio-Reactive Sphere Animation */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-              {anim.enabled ? (
-                <Volume2 className="h-3.5 w-3.5 text-cyan-400" />
-              ) : (
-                <VolumeX className="h-3.5 w-3.5 text-slate-500" />
-              )}
-              Audio-Reactive Atomic Animation
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {toggleRow(
-                'Audio-reactive sphere',
-                'Drive particles & waves from real FFT/RMS audio.',
-                anim.enabled,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: {
-                      ...p.voice,
-                      audioAnimation: { ...p.voice.audioAnimation, enabled: checked },
-                    },
-                  })),
-              )}
-              {toggleRow(
-                'Mic reactivity',
-                'Respond to your voice while listening.',
-                anim.micReactive,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: {
-                      ...p.voice,
-                      audioAnimation: { ...p.voice.audioAnimation, micReactive: checked },
-                    },
-                  })),
-              )}
-              {toggleRow(
-                'Speaker reactivity',
-                'Sync sphere strictly to played TTS audio.',
-                anim.speakerReactive,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: {
-                      ...p.voice,
-                      audioAnimation: { ...p.voice.audioAnimation, speakerReactive: checked },
-                    },
-                  })),
-              )}
-            </div>
-
-            <div className="space-y-3 pt-1">
-              {sliderRow('Audio reaction sensitivity', anim.sensitivity, 0.3, 2.2, 0.05, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
+            <input
+              type="range"
+              min={0.75}
+              max={1.25}
+              step={0.02}
+              value={kokoro.speed}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
                   voice: {
-                    ...p.voice,
-                    audioAnimation: { ...p.voice.audioAnimation, sensitivity: val },
+                    ...prev.voice,
+                    kokoro: { ...prev.voice.kokoro, speed: parseFloat(e.target.value) },
                   },
-                })),
-              )}
-              {sliderRow('Particle reaction intensity', anim.particleIntensity, 0, 2.0, 0.05, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: {
-                    ...p.voice,
-                    audioAnimation: { ...p.voice.audioAnimation, particleIntensity: val },
-                  },
-                })),
-              )}
-              {sliderRow('Wave reaction intensity', anim.waveIntensity, 0, 2.0, 0.05, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: {
-                    ...p.voice,
-                    audioAnimation: { ...p.voice.audioAnimation, waveIntensity: val },
-                  },
-                })),
-              )}
-              {sliderRow('Frequency-band intensity', anim.frequencyBandIntensity, 0, 2.0, 0.05, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: {
-                    ...p.voice,
-                    audioAnimation: { ...p.voice.audioAnimation, frequencyBandIntensity: val },
-                  },
-                })),
-              )}
-              {sliderRow('Idle animation intensity', anim.idleIntensity, 0.2, 1.8, 0.05, (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: {
-                    ...p.voice,
-                    audioAnimation: { ...p.voice.audioAnimation, idleIntensity: val },
-                  },
-                })),
-              )}
-              {sliderRow(
-                'Listening glow intensity',
-                settings.particleEngine.listeningGlowIntensity ?? 1.15,
-                0.2,
-                2.5,
-                0.05,
-                (val) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    particleEngine: { ...p.particleEngine, listeningGlowIntensity: val },
-                  })),
-              )}
-              {sliderRow(
-                'Speaking particle intensity',
-                settings.particleEngine.speakingIntensity ?? 1.15,
-                0.0,
-                2.0,
-                0.05,
-                (val) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    particleEngine: { ...p.particleEngine, speakingIntensity: val },
-                  })),
-              )}
-            </div>
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
-              {toggleRow(
-                'Particle ground enabled',
-                'Render the GPU-driven perspective particle ground beneath VISION.',
-                settings.particleEngine.particleGroundEnabled !== false,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    particleEngine: { ...p.particleEngine, particleGroundEnabled: checked },
-                  })),
-              )}
-              {toggleRow(
-                'Particle ground animation',
-                'Animate subtle ground waves, listening ripples, and pointer reactivity.',
-                settings.particleEngine.particleGroundAnimation !== false,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    particleEngine: { ...p.particleEngine, particleGroundAnimation: checked },
-                  })),
-              )}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300">Output volume</span>
+              <span className="font-mono-tabular text-slate-400">
+                {Math.round((settings.voice.outputVolume ?? 1) * 100)}%
+              </span>
             </div>
-
-            {sliderRow(
-              'Particle ground intensity',
-              settings.particleEngine.particleGroundIntensity ?? 1.0,
-              0.0,
-              2.0,
-              0.05,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  particleEngine: { ...p.particleEngine, particleGroundIntensity: val },
-                })),
-            )}
-          </section>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.voice.outputVolume ?? 1}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, outputVolume: parseFloat(e.target.value) },
+                }))
+              }
+              className="vision-slider"
+            />
+          </div>
         </div>
-      )}
 
-      {subTab === 'captions' && (
-        <div className="space-y-5">
-          {/* Floating Live Captions */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-              <Captions className="h-3.5 w-3.5 text-sky-400" />
-              Compact Live Captions
-            </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2">
+            <span className="text-slate-200">Auto-speak VISION replies</span>
+            <input
+              type="checkbox"
+              checked={settings.voice.autoSpeak}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, autoSpeak: e.target.checked },
+                }))
+              }
+              className="h-4 w-4 accent-blue-500"
+            />
+          </label>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {toggleRow(
-                'Enable live captions',
-                'Show floating translucent subtitles near the sphere instead of opening the full chat view.',
-                cap.enabled,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, captions: { ...p.voice.captions, enabled: checked } },
-                  })),
-              )}
-              {toggleRow(
-                'Sync with audio playback',
-                'Highlight spoken words in real time from actual ElevenLabs audio playback progress.',
-                cap.syncWithPlayback,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, captions: { ...p.voice.captions, syncWithPlayback: checked } },
-                  })),
-              )}
-              {toggleRow(
-                'Show user speech',
-                'Display your live recognized transcript as you speak.',
-                cap.showUserSpeech,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, captions: { ...p.voice.captions, showUserSpeech: checked } },
-                  })),
-              )}
-              {toggleRow(
-                'Show assistant speech',
-                'Display VISION responses in compact floating captions.',
-                cap.showAssistantSpeech,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, captions: { ...p.voice.captions, showAssistantSpeech: checked } },
-                  })),
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Display mode</span>
-                <select
-                  value={cap.mode}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: { ...p.voice, captions: { ...p.voice.captions, mode: e.target.value as CaptionMode } },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="compact">Compact (default)</option>
-                  <option value="expanded">Expanded</option>
-                  <option value="hidden">Hidden</option>
-                </select>
-              </label>
-
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Position</span>
-                <select
-                  value={cap.position}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: {
-                        ...p.voice,
-                        captions: { ...p.voice.captions, position: e.target.value as CaptionPosition },
-                      },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="below_sphere">Below sphere</option>
-                  <option value="above_sphere">Above sphere</option>
-                  <option value="center_lower">Lower center</option>
-                </select>
-              </label>
-
-              <label className="space-y-1.5 text-xs">
-                <span className="text-slate-300">Text size</span>
-                <select
-                  value={cap.textSize}
-                  onChange={(e) =>
-                    onUpdateSettings((p) => ({
-                      ...p,
-                      voice: {
-                        ...p.voice,
-                        captions: { ...p.voice.captions, textSize: e.target.value as CaptionSize },
-                      },
-                    }))
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#050811] px-3 text-xs text-slate-100 outline-none"
-                >
-                  <option value="sm">Small</option>
-                  <option value="md">Medium</option>
-                  <option value="lg">Large</option>
-                </select>
-              </label>
-            </div>
-
-            {sliderRow(
-              'Caption duration after speech ends',
-              cap.durationMs,
-              2000,
-              15000,
-              500,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
-                  voice: { ...p.voice, captions: { ...p.voice.captions, durationMs: Math.round(val) } },
-                })),
-              ' ms',
-            )}
-          </section>
-
-          {/* Voice Reliability */}
-          <section className="space-y-3.5 rounded-xl border border-slate-500/15 bg-[#0a1020] p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              Speech Reliability &amp; Recovery
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {toggleRow(
-                'Safe auto-retry',
-                'Retry once automatically on transient network or 5xx errors (never on intentional cancel).',
-                rel.autoRetry,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, reliability: { ...p.voice.reliability, autoRetry: checked } },
-                  })),
-              )}
-              {toggleRow(
-                'Silence detection',
-                'Automatically finish listening after speech ends in push-to-talk or continuous mode.',
-                rel.silenceDetection,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, reliability: { ...p.voice.reliability, silenceDetection: checked } },
-                  })),
-              )}
-              {toggleRow(
-                'Session recovery',
-                'Recover wake-word listener gracefully after recoverable recognition hiccups.',
-                rel.sessionRecovery,
-                (checked) =>
-                  onUpdateSettings((p) => ({
-                    ...p,
-                    voice: { ...p.voice, reliability: { ...p.voice.reliability, sessionRecovery: checked } },
-                  })),
-              )}
-            </div>
-
-            {sliderRow(
-              'Speech request timeout',
-              rel.speechTimeoutMs,
-              10000,
-              60000,
-              1000,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
+          <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2">
+            <span className="text-slate-200">Auto-switch to Hindi voice on Devanagari</span>
+            <input
+              type="checkbox"
+              checked={kokoro.autoDetectScript}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
                   voice: {
-                    ...p.voice,
-                    reliability: { ...p.voice.reliability, speechTimeoutMs: Math.round(val) },
+                    ...prev.voice,
+                    kokoro: { ...prev.voice.kokoro, autoDetectScript: e.target.checked },
                   },
-                })),
-              ' ms',
-            )}
+                }))
+              }
+              className="h-4 w-4 accent-blue-500"
+            />
+          </label>
 
-            {sliderRow(
-              'Interruption sensitivity',
-              rel.interruptionSensitivity,
-              0.1,
-              1.0,
-              0.05,
-              (val) =>
-                onUpdateSettings((p) => ({
-                  ...p,
+          <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2">
+            <span className="text-slate-200">Mute speaker output</span>
+            <input
+              type="checkbox"
+              checked={settings.voice.muted}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
+                  voice: { ...prev.voice, muted: e.target.checked },
+                }))
+              }
+              className="h-4 w-4 accent-blue-500"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#050811] px-3 py-2">
+            <span className="text-slate-200">Reactive sphere audio waves</span>
+            <input
+              type="checkbox"
+              checked={settings.voice.audioAnimation.speakerReactive}
+              onChange={(e) =>
+                onUpdateSettings((prev) => ({
+                  ...prev,
                   voice: {
-                    ...p.voice,
-                    reliability: { ...p.voice.reliability, interruptionSensitivity: val },
+                    ...prev.voice,
+                    audioAnimation: {
+                      ...prev.voice.audioAnimation,
+                      speakerReactive: e.target.checked,
+                    },
                   },
-                })),
-            )}
-          </section>
+                }))
+              }
+              className="h-4 w-4 accent-blue-500"
+            />
+          </label>
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={busyAction === 'preview'}
+            onClick={() => void handlePreview()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-400/35 bg-blue-500/16 px-3 text-xs font-medium text-blue-100 hover:bg-blue-500/25 disabled:opacity-50"
+          >
+            {busyAction === 'preview' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            Preview Local Voice
+          </button>
+
+          <button
+            type="button"
+            onClick={onStopPreview}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 text-xs text-slate-300 hover:text-white"
+          >
+            <Square className="h-3 w-3" />
+            Stop
+          </button>
+
+          {feedback && (
+            <span className={feedback.type === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+              {feedback.text}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Windows 11 local setup guide */}
+      <div className="rounded-xl border border-slate-500/15 bg-[#060b16] p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-slate-200 font-medium">
+          <Terminal className="h-4 w-4 text-sky-400" />
+          Windows 11 One-Time Setup (Offline-Capable)
+        </div>
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Install Python 3.10–3.12 and <span className="font-mono-tabular text-slate-200">espeak-ng</span>,
+          then run these scripts once to cache <span className="font-mono-tabular text-slate-200">Kokoro-82M</span>{' '}
+          locally (CUDA GPU accelerated when NVIDIA drivers are present, automatic CPU fallback otherwise):
+        </p>
+        <div className="rounded-lg border border-slate-500/15 bg-[#03060d] p-3 font-mono-tabular text-[11px] text-sky-200 space-y-1">
+          <div>.\kokoro_service\setup_windows.ps1</div>
+          <div>.\kokoro_service\start_kokoro.ps1</div>
+        </div>
+        <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
+          <HardDrive className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Cache directory: {kokoroStatus?.cacheDir || 'Default Hugging Face cache (~/.cache/huggingface)'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
+          <Volume2 className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Active endpoint: {kokoroStatus?.serviceUrl || 'http://127.0.0.1:8880'}.
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

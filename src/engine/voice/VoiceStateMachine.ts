@@ -1,117 +1,167 @@
-import type { VoiceFSMState } from './types';
+import type { EmotionId, VoiceEngineState } from '../../types/vision';
+import type { VoiceStateListener, VoiceStateSnapshot } from './types';
 
-export interface VoiceStateChangeEvent {
-  from: VoiceFSMState;
-  to: VoiceFSMState;
-  reason: string;
-  at: number;
-}
-
-const ALLOWED_TRANSITIONS: Record<VoiceFSMState, ReadonlySet<VoiceFSMState>> = {
-  disabled: new Set(['initialising', 'listening', 'error']),
-  initialising: new Set(['standby', 'listening', 'disabled', 'error']),
-  standby: new Set(['wake_detected', 'listening', 'disabled', 'error']),
-  wake_detected: new Set(['greeting', 'listening', 'understanding', 'standby', 'disabled', 'error']),
-  greeting: new Set(['listening', 'speech_detected', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  listening: new Set(['speech_detected', 'transcribing', 'understanding', 'thinking', 'returning_to_standby', 'standby', 'interrupted', 'disabled', 'error']),
-  speech_detected: new Set(['transcribing', 'understanding', 'thinking', 'listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  transcribing: new Set(['understanding', 'thinking', 'listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  understanding: new Set(['thinking', 'executing_task', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  thinking: new Set(['executing_task', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  executing_task: new Set(['thinking', 'generating_response', 'speaking', 'listening', 'returning_to_listening', 'returning_to_standby', 'interrupted', 'disabled', 'error']),
-  generating_response: new Set(['speaking', 'listening', 'returning_to_listening', 'interrupted', 'returning_to_standby', 'disabled', 'error']),
-  speaking: new Set(['interrupted', 'returning_to_listening', 'listening', 'returning_to_standby', 'standby', 'disabled', 'error']),
-  interrupted: new Set(['listening', 'returning_to_listening', 'speech_detected', 'understanding', 'thinking', 'returning_to_standby', 'standby', 'disabled', 'error']),
-  returning_to_listening: new Set(['listening', 'speech_detected', 'interrupted', 'returning_to_standby', 'standby', 'disabled', 'error']),
-  returning_to_standby: new Set(['standby', 'disabled', 'wake_detected', 'listening', 'error']),
-  error: new Set(['initialising', 'standby', 'listening', 'returning_to_listening', 'returning_to_standby', 'disabled']),
+const ALLOWED_TRANSITIONS: Record<VoiceEngineState, Set<VoiceEngineState>> = {
+  STANDBY: new Set(['WAKING', 'AWAKE', 'LISTENING', 'ERROR']),
+  WAKING: new Set(['AWAKE', 'LISTENING', 'SPEAKING', 'SLEEPING', 'STANDBY', 'ERROR']),
+  AWAKE: new Set(['LISTENING', 'TRANSCRIBING', 'THINKING', 'RESPONDING', 'SPEAKING', 'SLEEPING', 'STANDBY', 'ERROR']),
+  LISTENING: new Set(['TRANSCRIBING', 'THINKING', 'SPEAKING', 'AWAKE', 'INTERRUPTED', 'SLEEPING', 'STANDBY', 'ERROR']),
+  TRANSCRIBING: new Set(['THINKING', 'LISTENING', 'AWAKE', 'INTERRUPTED', 'SLEEPING', 'STANDBY', 'ERROR']),
+  THINKING: new Set(['RESPONDING', 'SPEAKING', 'LISTENING', 'AWAKE', 'INTERRUPTED', 'SLEEPING', 'STANDBY', 'ERROR']),
+  RESPONDING: new Set(['SPEAKING', 'LISTENING', 'AWAKE', 'INTERRUPTED', 'SLEEPING', 'STANDBY', 'ERROR']),
+  SPEAKING: new Set(['LISTENING', 'AWAKE', 'INTERRUPTED', 'THINKING', 'SLEEPING', 'STANDBY', 'ERROR']),
+  INTERRUPTED: new Set(['LISTENING', 'TRANSCRIBING', 'AWAKE', 'THINKING', 'SLEEPING', 'STANDBY', 'ERROR']),
+  ERROR: new Set(['AWAKE', 'LISTENING', 'THINKING', 'SPEAKING', 'SLEEPING', 'STANDBY', 'WAKING']),
+  SLEEPING: new Set(['STANDBY', 'WAKING', 'AWAKE', 'ERROR']),
 };
 
-export type VoiceStateListener = (event: VoiceStateChangeEvent) => void;
-
 /**
- * Explicit, deterministic Voice Intelligence state machine.
- * Enforces valid transitions, exposes observable history, and fences stale
- * callbacks so older speech streams can never corrupt a newer conversation turn.
+ * Deterministic 11-state Voice Conversation FSM with monotonic turnId fencing.
+ * Guarantees stale async audio/LLM callbacks cannot overwrite newer user turns.
  */
 export class VoiceStateMachine {
-  private state: VoiceFSMState = 'disabled';
+  private snapshot: VoiceStateSnapshot;
   private listeners = new Set<VoiceStateListener>();
-  private history: VoiceStateChangeEvent[] = [];
-  private activeTurnId = 0;
 
-  public getState(): VoiceFSMState {
-    return this.state;
+  constructor(initialState: VoiceEngineState = 'AWAKE', defaultEmotion: EmotionId = 'calmness') {
+    this.snapshot = {
+      state: initialState,
+      previousState: initialState,
+      turnId: 0,
+      isAwake: initialState !== 'STANDBY' && initialState !== 'SLEEPING',
+      isDormant: initialState === 'STANDBY' || initialState === 'SLEEPING',
+      micActive: false,
+      speaking: false,
+      transcribing: false,
+      thinking: false,
+      partialTranscript: '',
+      committedTranscript: '',
+      lastError: null,
+      lastTransitionAt: Date.now(),
+      activeEmotion: defaultEmotion,
+    };
+  }
+
+  public getSnapshot(): Readonly<VoiceStateSnapshot> {
+    return this.snapshot;
   }
 
   public getTurnId(): number {
-    return this.activeTurnId;
+    return this.snapshot.turnId;
   }
 
-  public nextTurnId(): number {
-    this.activeTurnId += 1;
-    return this.activeTurnId;
+  public isCurrentTurn(turnId: number): boolean {
+    return turnId === this.snapshot.turnId;
   }
 
-  public isActiveConversation(): boolean {
-    return (
-      this.state === 'wake_detected' ||
-      this.state === 'greeting' ||
-      this.state === 'listening' ||
-      this.state === 'speech_detected' ||
-      this.state === 'transcribing' ||
-      this.state === 'understanding' ||
-      this.state === 'thinking' ||
-      this.state === 'executing_task' ||
-      this.state === 'generating_response' ||
-      this.state === 'speaking' ||
-      this.state === 'interrupted' ||
-      this.state === 'returning_to_listening'
-    );
+  /** Starts a fresh conversation turn and invalidates all previous in-flight work. */
+  public beginTurn(): number {
+    const nextTurnId = this.snapshot.turnId + 1;
+    this.snapshot = {
+      ...this.snapshot,
+      turnId: nextTurnId,
+      lastError: null,
+    };
+    this.emit();
+    return nextTurnId;
   }
 
-  public canTransition(next: VoiceFSMState): boolean {
-    if (next === this.state) return true;
-    return ALLOWED_TRANSITIONS[this.state].has(next);
+  public canTransition(to: VoiceEngineState): boolean {
+    if (to === this.snapshot.state) return true;
+    return ALLOWED_TRANSITIONS[this.snapshot.state]?.has(to) ?? false;
   }
 
-  public transition(next: VoiceFSMState, reason = ''): boolean {
-    if (next === this.state) return true;
-    if (!ALLOWED_TRANSITIONS[this.state].has(next)) {
+  public transition(
+    to: VoiceEngineState,
+    patch?: Partial<Pick<VoiceStateSnapshot, 'partialTranscript' | 'committedTranscript' | 'lastError' | 'activeEmotion'>>,
+    options?: { force?: boolean; turnId?: number },
+  ): boolean {
+    if (typeof options?.turnId === 'number' && !this.isCurrentTurn(options.turnId)) {
       return false;
     }
-    const event: VoiceStateChangeEvent = {
-      from: this.state,
-      to: next,
-      reason,
-      at: Date.now(),
+    if (!options?.force && !this.canTransition(to)) {
+      return false;
+    }
+    const prev = this.snapshot.state;
+    const isDormant = to === 'STANDBY' || to === 'SLEEPING';
+    const nextError =
+      patch && 'lastError' in patch
+        ? patch.lastError ?? null
+        : to === 'ERROR'
+          ? this.snapshot.lastError
+          : to === 'LISTENING' || to === 'WAKING' || to === 'THINKING' || to === 'SPEAKING' || to === 'STANDBY'
+            ? null
+            : this.snapshot.lastError;
+
+    this.snapshot = {
+      ...this.snapshot,
+      state: to,
+      previousState: prev,
+      isAwake: !isDormant,
+      isDormant,
+      micActive: to === 'LISTENING' || to === 'TRANSCRIBING',
+      speaking: to === 'SPEAKING',
+      transcribing: to === 'TRANSCRIBING',
+      thinking: to === 'THINKING' || to === 'RESPONDING',
+      partialTranscript:
+        patch && 'partialTranscript' in patch
+          ? patch.partialTranscript ?? ''
+          : to === 'STANDBY' || to === 'SLEEPING' || to === 'AWAKE'
+            ? ''
+            : this.snapshot.partialTranscript,
+      committedTranscript:
+        patch && 'committedTranscript' in patch
+          ? patch.committedTranscript ?? ''
+          : to === 'STANDBY' || to === 'SLEEPING'
+            ? ''
+            : this.snapshot.committedTranscript,
+      lastError: nextError,
+      activeEmotion: patch?.activeEmotion ?? this.snapshot.activeEmotion,
+      lastTransitionAt: Date.now(),
     };
-    this.state = next;
-    this.history = [event, ...this.history].slice(0, 40);
-    this.listeners.forEach((fn) => fn(event));
+    this.emit();
     return true;
   }
 
-  public forceReset(next: VoiceFSMState, reason = 'reset'): void {
-    const event: VoiceStateChangeEvent = {
-      from: this.state,
-      to: next,
-      reason,
-      at: Date.now(),
+  public updateTranscript(partial: string, committed?: string, turnId?: number): void {
+    if (typeof turnId === 'number' && !this.isCurrentTurn(turnId)) return;
+    this.snapshot = {
+      ...this.snapshot,
+      partialTranscript: partial,
+      committedTranscript: committed !== undefined ? committed : this.snapshot.committedTranscript,
     };
-    this.state = next;
-    this.history = [event, ...this.history].slice(0, 40);
-    this.listeners.forEach((fn) => fn(event));
+    this.emit();
   }
 
-  public getHistory(limit = 16): VoiceStateChangeEvent[] {
-    return this.history.slice(0, limit);
+  public setEmotion(emotion: EmotionId): void {
+    if (this.snapshot.activeEmotion === emotion) return;
+    this.snapshot = { ...this.snapshot, activeEmotion: emotion };
+    this.emit();
   }
 
-  public subscribe(fn: VoiceStateListener): () => void {
-    this.listeners.add(fn);
+  public interrupt(reason?: string): number {
+    const nextTurn = this.beginTurn();
+    this.transition(
+      'INTERRUPTED',
+      {
+        partialTranscript: '',
+        lastError: reason ?? null,
+      },
+      { force: true, turnId: nextTurn },
+    );
+    return nextTurn;
+  }
+
+  public subscribe(listener: VoiceStateListener): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
     return () => {
-      this.listeners.delete(fn);
+      this.listeners.delete(listener);
     };
+  }
+
+  private emit(): void {
+    const snap = this.snapshot;
+    this.listeners.forEach((l) => l(snap));
   }
 }

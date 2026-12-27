@@ -35,7 +35,6 @@ const STATUS_META: Record<ConnectionStatus, { label: string; className: string }
 const PLACEHOLDERS: Record<SecretProviderId, string> = {
   nvidia: 'nvapi-...',
   openrouter: 'sk-or-v1-...',
-  elevenlabs: 'sk_...',
   neon: 'postgresql://user:password@ep-...neon.tech/neondb?sslmode=require',
   serper: 'Enter Serper API key for Google Search API results',
   brave_search: 'BSA...',
@@ -112,8 +111,6 @@ export function SecretsTab({
       let extra = '';
       if (typeof res.detail?.modelCount === 'number') {
         extra = ` (${res.detail.modelCount} models available)`;
-      } else if (typeof res.detail?.voiceCount === 'number') {
-        extra = ` (${res.detail.voiceCount} voices available)`;
       } else if (typeof res.detail?.resultCount === 'number') {
         extra = ` (${res.detail.resultCount} live results returned)`;
       } else if (typeof res.detail?.database === 'string') {
@@ -144,8 +141,8 @@ export function SecretsTab({
       <div className="flex items-start gap-2.5 rounded-lg border border-blue-400/20 bg-blue-500/8 px-3.5 py-2.5 text-xs text-blue-200">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
         <span>
-          All requests to NVIDIA, OpenRouter, ElevenLabs, Neon PostgreSQL, Serper, and Brave Search are routed
-          exclusively through server-side endpoints so keys stay protected.
+          All requests to NVIDIA, OpenRouter, Neon PostgreSQL, Serper, and Brave Search are routed
+          exclusively through server-side endpoints so keys stay protected. Local Kokoro-82M voice output requires no API key.
         </span>
       </div>
 

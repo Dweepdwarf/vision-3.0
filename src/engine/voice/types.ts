@@ -1,60 +1,106 @@
-/**
- * Explicit 15-state Voice Intelligence state machine types matching the
- * complete VISION Always-On Voice Specification.
- */
-export type VoiceFSMState =
-  | 'disabled'
-  | 'initialising'
-  | 'standby'
-  | 'wake_detected'
-  | 'greeting'
-  | 'listening'
-  | 'speech_detected'
-  | 'transcribing'
-  | 'understanding'
-  | 'thinking'
-  | 'executing_task'
-  | 'generating_response'
-  | 'speaking'
-  | 'interrupted'
-  | 'returning_to_listening'
-  | 'returning_to_standby'
-  | 'error';
+import type {
+  EmotionId,
+  OperationalState,
+  VoiceEngineState,
+  VoiceSessionState,
+} from '../../types/vision';
 
-export type VoiceOperatingMode = 'always_on_wake' | 'continuous' | 'push_to_talk';
-
-export type WakeEngineKind = 'local_speech_vad' | 'external_openwakeword' | 'external_porcupine' | 'unavailable';
-
-export interface VoicePrivacyStatus {
-  micPermission: 'granted' | 'denied' | 'prompt' | 'unavailable';
+export interface VoiceStateSnapshot {
+  state: VoiceEngineState;
+  previousState: VoiceEngineState;
+  turnId: number;
+  isAwake: boolean;
+  isDormant: boolean;
   micActive: boolean;
-  muted: boolean;
-  standbyEnabled: boolean;
-  localWakeOnly: boolean;
-  cloudAudioBytesDuringStandby: number;
-  rawRecordingsStored: boolean;
-  detectorKind: WakeEngineKind;
-  detail: string;
+  speaking: boolean;
+  transcribing: boolean;
+  thinking: boolean;
+  partialTranscript: string;
+  committedTranscript: string;
+  lastError: string | null;
+  lastTransitionAt: number;
+  activeEmotion: EmotionId;
 }
 
-export interface AdaptiveVADResult {
-  rms: number;
-  peak: number;
-  noiseFloor: number;
-  snrDb: number;
-  speechBandRatio: number;
-  voiceProbability: number;
-  voiceActive: boolean;
-  speechOnset: boolean;
-  silenceMs: number;
-  likelyEcho: boolean;
+export type VoiceStateListener = (snapshot: Readonly<VoiceStateSnapshot>) => void;
+
+export interface WakeWordCapability {
+  supported: boolean;
+  mode: 'offline_native_required' | 'manual_only';
+  statusLabel: string;
+  explanation: string;
 }
 
-export interface VoiceLatencySnapshot {
-  wakeAckLatencyMs: number | null;
-  speechOnsetLatencyMs: number | null;
-  firstTokenLatencyMs: number | null;
-  firstAudioLatencyMs: number | null;
-  interruptionLatencyMs: number | null;
-  samplesCount: number;
+export function mapVoiceEngineToOperationalState(state: VoiceEngineState): OperationalState {
+  switch (state) {
+    case 'STANDBY':
+    case 'SLEEPING':
+      return 'sleep';
+    case 'LISTENING':
+      return 'listening';
+    case 'TRANSCRIBING':
+      return 'audio_received';
+    case 'THINKING':
+    case 'RESPONDING':
+      return 'thinking';
+    case 'SPEAKING':
+      return 'speaking';
+    case 'WAKING':
+    case 'AWAKE':
+    case 'INTERRUPTED':
+    case 'ERROR':
+    default:
+      return 'idle';
+  }
+}
+
+export function mapVoiceEngineToSessionState(state: VoiceEngineState): VoiceSessionState {
+  switch (state) {
+    case 'WAKING':
+      return 'wake_detected';
+    case 'LISTENING':
+    case 'TRANSCRIBING':
+      return 'listening';
+    case 'THINKING':
+    case 'RESPONDING':
+      return 'processing';
+    case 'SPEAKING':
+      return 'speaking';
+    case 'INTERRUPTED':
+      return 'interrupted';
+    case 'ERROR':
+      return 'error';
+    case 'STANDBY':
+    case 'SLEEPING':
+    case 'AWAKE':
+    default:
+      return 'idle';
+  }
+}
+
+export function formatVoiceEngineStateLabel(state: VoiceEngineState): string {
+  switch (state) {
+    case 'STANDBY':
+      return 'Standby';
+    case 'WAKING':
+      return 'Waking…';
+    case 'AWAKE':
+      return 'Awake';
+    case 'LISTENING':
+      return 'Listening…';
+    case 'TRANSCRIBING':
+      return 'Transcribing…';
+    case 'THINKING':
+      return 'Thinking…';
+    case 'RESPONDING':
+      return 'Responding…';
+    case 'SPEAKING':
+      return 'Speaking';
+    case 'INTERRUPTED':
+      return 'Interrupted';
+    case 'ERROR':
+      return 'Voice Error';
+    case 'SLEEPING':
+      return 'Going to Standby…';
+  }
 }

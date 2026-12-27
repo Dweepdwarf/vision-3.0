@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/emotionEngine.test.ts src/engine/colorEngine.test.ts src/utils/urlSecurity.test.ts src/utils/modelCatalog.test.ts src/utils/voiceCommands.test.ts src/engine/visionIdentity.test.ts src/engine/morphology/morphology.test.ts src/engine/sphere/sphere.test.ts src/engine/browser/browser.test.ts src/engine/voice/voice.test.ts",
+    "test": "tsx --test src/engine/emotionEngine.test.ts src/engine/colorEngine.test.ts src/utils/urlSecurity.test.ts src/utils/modelCatalog.test.ts src/engine/visionIdentity.test.ts src/engine/morphology/morphology.test.ts src/engine/sphere/sphere.test.ts src/engine/browser/browser.test.ts src/engine/voice/voice.test.ts src/engine/tools/desktopTools.test.ts",
     "electron:main": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist-electron",
     "desktop": "npm run build && npm run electron:main && electron dist-electron/main.js",
     "desktop:dev": "npm run electron:main && electron dist-electron/main.js"

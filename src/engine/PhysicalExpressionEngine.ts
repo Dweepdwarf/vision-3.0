@@ -125,7 +125,7 @@ export function validatePhysicalExpressionIntent(raw: unknown): {
 
 /**
  * Removes [[VISION_EXPRESSION:...]] markers from assistant text so raw metadata
- * is never rendered in chat bubbles, live captions, or spoken by ElevenLabs TTS.
+ * is never rendered in chat bubbles, live captions, or spoken by local Kokoro-82M TTS.
  * Also hides trailing partial markers while SSE streaming is mid-tag.
  */
 export function stripExpressionMarkers(raw: string): string {

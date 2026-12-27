@@ -80,6 +80,8 @@ uniform float uThinkingLevel;        // 0..1 when understanding/thinking/generat
 uniform float uSpeakingLevel;        // 0..1 when speaking TTS output
 uniform float uSleepLevel;           // 0..1 when resting/sleep/standby
 uniform float uListeningGlowGain;    // user setting 0..2
+uniform float uAssembly;             // 0.0 = fallen on ground plane, 1.0 = integrated sphere
+uniform float uGroundLocalY;         // Y level of particle floor in sphereGroup local space
 
 varying vec3 vParticleColor;
 varying float vAlpha;
@@ -253,6 +255,38 @@ void main() {
   // Apply uniform body scale in local object space
   pos *= uBodyScale;
 
+  // --- 5b. Dormant ground collapse & swirling sphere integration (uAssembly 0 -> 1) ---
+  float assemblyFlash = 0.0;
+  if (uAssembly < 0.999) {
+    // Inner core rises first on wake; outer dust rains down first on sleep.
+    float layerBias = clamp(layer / 3.0, 0.0, 1.0);
+    float stagger = layerBias * 0.28 + seed * 0.24; // 0..0.52
+    float localRaw = clamp((uAssembly - stagger * 0.78) / max(0.22, 1.0 - stagger * 0.78), 0.0, 1.0);
+    // Smooth cubic ease-in-out with gentle crisp lock-in
+    float localT = localRaw * localRaw * (3.0 - 2.0 * localRaw);
+
+    // Ground resting field spreads cleanly across the floor plane around the center
+    float gAngle = atan(position.z, position.x) + seed * 1.45 + cluster * 0.9;
+    float gRadius = 0.55 + pow(seed, 0.62) * 5.2 + layerBias * 2.15;
+    float gRipple = sin(gRadius * 1.75 - uTime * 0.95 + seed * 3.1) * 0.055;
+    float gDriftX = cos(gAngle + uTime * 0.06 * (0.4 + seed)) * gRadius * 1.15;
+    float gDriftZ = sin(gAngle + uTime * 0.06 * (0.4 + seed)) * gRadius * 0.92;
+    vec3 groundPos = vec3(gDriftX, uGroundLocalY + gRipple + (seed - 0.5) * 0.09, gDriftZ);
+
+    // Vortex spiral arc as particles lift off the ground and integrate into the sphere
+    float invT = 1.0 - localT;
+    float arc = sin(localT * 3.14159265);
+    vec3 mixed = mix(groundPos, pos, localT);
+    float vortexAngle = invT * (2.6 + seed * 1.6) * (layer < 1.5 ? 1.0 : -0.82);
+    mixed.xz = rot2(vortexAngle * arc) * mixed.xz;
+    // Slight inward pull while swirling into the core before snapping to exact shell
+    mixed.xz *= 1.0 - arc * 0.14 * (1.0 - layerBias * 0.35);
+    mixed.y += arc * (0.35 + (1.0 - layerBias) * 0.25);
+
+    pos = mixed;
+    assemblyFlash = arc * 0.85;
+  }
+
   // --- 6. Local 3D mouse interaction (works identically on EVERY shape without ruining silhouette) ---
   float energyBoost = 0.0;
   if (uPointerActive > 0.005) {
@@ -329,6 +363,9 @@ void main() {
     energyBoost += uSpeakingLevel * (0.14 + uAudioEnergy * 0.52);
   }
 
+  // Luminous integration flash while particles vortex upward into the sphere
+  energyBoost += assemblyFlash;
+
   // Highlight particles energized by cursor trail, click pulse wave, or active voice state
   if (energyBoost > 0.01) {
     finalCol = mix(finalCol, uHighlight, clamp(energyBoost * 0.38, 0.0, 0.52));
@@ -355,13 +392,15 @@ void main() {
 
   float layerSizeMult = layer < 0.5 ? 1.18 : layer < 1.5 ? 0.96 : layer < 2.5 ? 0.84 : 0.72;
   float audioSizeBoost = 1.0 + uAudioEnergy * 0.24 + waveCrest * 0.16 + energyBoost * 0.32 + clamp(listenPulse, 0.0, 1.0) * 0.24;
-  float pointPx = uBaseSize * sizeRaw * layerSizeMult * audioSizeBoost * (4.6 / dist) * uPixelRatio;
+  float dormantSizeMult = mix(0.72, 1.0, smoothstep(0.0, 0.6, uAssembly));
+  float pointPx = uBaseSize * sizeRaw * layerSizeMult * audioSizeBoost * dormantSizeMult * (4.6 / dist) * uPixelRatio;
   gl_PointSize = clamp(pointPx, 1.0, 28.0 * uPixelRatio);
 
   float baseAlpha = layer < 0.5 ? 0.68 : layer < 1.5 ? 0.76 : layer < 2.5 ? 0.46 : 0.28;
   float morphAlpha = mix(baseAlpha, morphColorBlend > 0.5 ? 0.93 : 0.82, uMorphAmount);
   float stateAlpha = 1.0 + clamp(listenPulse, 0.0, 1.0) * 0.22 + uSpeakingLevel * uAudioEnergy * 0.14 - uSleepLevel * 0.18;
-  vAlpha = clamp(morphAlpha * stateAlpha * (0.72 + 0.28 * waveCrest + energyBoost * 0.14), 0.18, 1.0) * clamp(1.0 - uDispersion * 0.25, 0.45, 1.0);
+  float dormantAlphaMult = mix(0.58, 1.0, smoothstep(0.0, 0.45, uAssembly));
+  vAlpha = clamp(morphAlpha * stateAlpha * dormantAlphaMult * (0.72 + 0.28 * waveCrest + energyBoost * 0.14), 0.16, 1.0) * clamp(1.0 - uDispersion * 0.25, 0.45, 1.0);
 }
 `;
 
@@ -501,6 +540,8 @@ export function createSphereShaderMaterial(pixelRatio: number): THREE.ShaderMate
       uSpeakingLevel: { value: 0.0 },
       uSleepLevel: { value: 0.0 },
       uListeningGlowGain: { value: 1.15 },
+      uAssembly: { value: 1.0 },
+      uGroundLocalY: { value: -2.2 },
     },
   });
 }

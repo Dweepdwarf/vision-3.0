@@ -11,9 +11,11 @@ import {
   KeyRound,
   Loader2,
   Mic,
+  Moon,
   Palette,
   Plus,
   RefreshCw,
+  Shield,
   Sliders,
   Trash2,
   X,
@@ -27,6 +29,9 @@ import type {
   EmotionId,
   EngineTelemetry,
   HistoryItem,
+  KokoroBridgeConfigSummary,
+  KokoroServiceStatus,
+  LocalSttStatus,
   MemoryRecord,
   ModelCatalogResponse,
   OperationalState,
@@ -37,16 +42,14 @@ import type {
   SettingsCategory,
   SpherePalette,
   VisionSettings,
-  VoiceSessionState,
 } from '../../types/vision';
 import { COLOR_PRESET_LIST, COLOR_PRESETS } from '../../engine/colorEngine';
 import { EMOTION_LIST } from '../../engine/emotionEngine';
-import type { VisionAudioEngine } from '../../engine/AudioEngine';
 import { SecretsTab } from './SecretsTab';
 import { AIControlCentre } from './AIControlCentre';
-import type { VoiceLatencySnapshot, VoicePrivacyStatus } from '../../engine/voice';
-import { VoiceSettingsTab } from './VoiceSettingsTab';
 import { SphereDiagnosticsLab } from './SphereDiagnosticsLab';
+import { VoiceSettingsTab } from './VoiceSettingsTab';
+import type { SpeechRecognitionCapability } from '../../engine/voice';
 import type { NavarasaVector, SphereDiagnosticsData } from '../../engine/sphere';
 import type { MorphShapeId } from '../../engine/morphology/types';
 
@@ -83,31 +86,43 @@ interface SettingsModalProps {
   history: HistoryItem[];
   onClearHistory: () => void;
   onExportData: () => void;
-  onTestVoice: (text: string) => Promise<{ ok: boolean; error?: string }>;
-  onStopSpeaking?: () => void;
-  voiceSessionState?: VoiceSessionState;
-  voicePrivacyStatus?: VoicePrivacyStatus;
-  voiceLatency?: VoiceLatencySnapshot;
-  audioEngine?: VisionAudioEngine | null;
   neonConnected: boolean;
   sphereDiagnostics?: SphereDiagnosticsData | null;
   onApplyNavarasa?: (vector: Partial<NavarasaVector> | null, label: string) => void;
   onApplyHexColor?: (hex: string, label?: string) => void;
   onMorphShape?: (shape: MorphShapeId, reason?: string) => void;
   onResetOriginalForm?: () => void;
+  kokoroStatus?: KokoroServiceStatus | null;
+  localSttStatus?: LocalSttStatus | null;
+  bridgeConfig?: KokoroBridgeConfigSummary | null;
+  sttCapability?: SpeechRecognitionCapability | null;
+  onSaveBridgeConfig?: (params: {
+    serviceUrl: string;
+    authToken?: string;
+    clearToken?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onClearBridgeConfig?: () => Promise<{ ok: boolean; error?: string }>;
+  onRefreshKokoroStatus?: () => Promise<void>;
+  onSetupKokoro?: (voice?: string) => Promise<void>;
+  onUnloadKokoro?: () => Promise<void>;
+  onPreviewVoice?: (voiceId: string) => Promise<{ ok: boolean; error?: string }>;
+  onStopPreview?: () => void;
+  onClearAllChats?: () => void;
 }
 
 const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof Sliders }> = [
   { id: 'general', label: 'General', icon: Sliders },
+  { id: 'voice', label: 'Voice', icon: Mic },
+  { id: 'wake', label: 'Wake & Standby', icon: Moon },
+  { id: 'emotion', label: 'Emotion', icon: HeartPulse },
   { id: 'appearance', label: 'Appearance', icon: Palette },
-  { id: 'particles', label: 'Particle Engine', icon: Atom },
-  { id: 'emotion', label: 'Emotion Engine', icon: HeartPulse },
-  { id: 'voice', label: 'Voice & Audio', icon: Mic },
+  { id: 'particles', label: 'Particles', icon: Atom },
   { id: 'providers', label: 'AI Control Centre', icon: Cpu },
   { id: 'secrets', label: 'Secrets', icon: KeyRound },
   { id: 'database', label: 'Database & Memory', icon: Database },
   { id: 'browser', label: 'Browser', icon: Globe },
   { id: 'diagnostics', label: 'Diagnostics Lab', icon: FlaskConical },
+  { id: 'privacy', label: 'Privacy', icon: Shield },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -142,18 +157,24 @@ export function SettingsModal({
   history,
   onClearHistory,
   onExportData,
-  onTestVoice,
-  onStopSpeaking,
-  voiceSessionState = 'idle',
-  voicePrivacyStatus,
-  voiceLatency,
-  audioEngine = null,
   neonConnected,
   sphereDiagnostics = null,
   onApplyNavarasa,
   onApplyHexColor,
   onMorphShape,
   onResetOriginalForm,
+  kokoroStatus = null,
+  localSttStatus = null,
+  bridgeConfig = null,
+  sttCapability = null,
+  onSaveBridgeConfig,
+  onClearBridgeConfig,
+  onRefreshKokoroStatus,
+  onSetupKokoro,
+  onUnloadKokoro,
+  onPreviewVoice,
+  onStopPreview,
+  onClearAllChats,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
   const [newMemoryText, setNewMemoryText] = useState('');
@@ -373,6 +394,42 @@ export function SettingsModal({
                   </label>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5 text-xs">
+                    <span className="text-slate-300">Assistant name</span>
+                    <input
+                      type="text"
+                      value={settings.general.assistantName ?? 'VISION'}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          general: { ...p.general, assistantName: e.target.value },
+                        }))
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none focus:border-blue-400/50"
+                    />
+                  </label>
+                  <label className="space-y-1.5 text-xs">
+                    <span className="text-slate-300">Start behaviour</span>
+                    <select
+                      value={settings.general.startBehavior ?? 'awake'}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          general: {
+                            ...p.general,
+                            startBehavior: e.target.value as 'awake' | 'standby',
+                          },
+                        }))
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
+                    >
+                      <option value="awake">Start Awake (sphere active)</option>
+                      <option value="standby">Start in Standby (sphere paused)</option>
+                    </select>
+                  </label>
+                </div>
+
                 <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5 text-xs">
                   <span className="text-slate-200">Enable desktop notifications</span>
                   <input
@@ -382,6 +439,191 @@ export function SettingsModal({
                       onUpdateSettings((p) => ({
                         ...p,
                         general: { ...p.general, notifications: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 accent-blue-500"
+                  />
+                </label>
+              </div>
+            )}
+
+            {category === 'voice' && (
+              <VoiceSettingsTab
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                kokoroStatus={kokoroStatus}
+                localSttStatus={localSttStatus}
+                bridgeConfig={bridgeConfig}
+                sttCapability={sttCapability}
+                onSaveBridgeConfig={onSaveBridgeConfig}
+                onClearBridgeConfig={onClearBridgeConfig}
+                onRefreshKokoroStatus={onRefreshKokoroStatus ?? (async () => {})}
+                onSetupKokoro={onSetupKokoro ?? (async () => {})}
+                onUnloadKokoro={onUnloadKokoro ?? (async () => {})}
+                onPreviewVoice={
+                  onPreviewVoice ??
+                  (async () => ({ ok: false, error: 'Voice preview handler unavailable.' }))
+                }
+                onStopPreview={() => onStopPreview?.()}
+              />
+            )}
+
+            {category === 'wake' && (
+              <div className="space-y-5 max-w-xl text-xs">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-100">Wake &amp; Standby</h3>
+                  <p className="mt-1 text-slate-400">
+                    Control how VISION enters and leaves dormant standby mode. While in Standby, the particle sphere collapses to the ground plane, rendering pauses, and hardware microphones release unless opt-in wake listening is enabled.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-amber-400/25 bg-amber-950/25 p-4 space-y-1.5">
+                  <div className="font-medium text-amber-200">
+                    {sttCapability?.statusLabel ?? 'Manual Wake & Text Input (No Offline STT Installed)'}
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    {sttCapability?.explanation ??
+                      'Always-on offline wake-word detection ("VISION") requires a dedicated local wake-word engine (such as openWakeWord or Porcupine) in the native desktop companion. VISION never fakes offline wake-word listening or silently enables cloud APIs.'}
+                  </p>
+                </div>
+
+                <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5">
+                  <span className="text-slate-200">
+                    Enable wake-word listener when in Standby (requires STT engine)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={settings.voice.wakeWordEnabled}
+                    onChange={(e) =>
+                      onUpdateSettings((p) => ({
+                        ...p,
+                        voice: { ...p.voice, wakeWordEnabled: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 accent-blue-500"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5">
+                    <span className="text-slate-300">Wake phrase</span>
+                    <input
+                      type="text"
+                      value={settings.voice.wakePhrase || 'VISION'}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          voice: { ...p.voice, wakePhrase: e.target.value || 'VISION' },
+                        }))
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-slate-300">Activation cooldown (ms)</span>
+                    <input
+                      type="number"
+                      min={800}
+                      max={10000}
+                      step={100}
+                      value={settings.voice.wakeCooldownMs ?? 2500}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          voice: {
+                            ...p.voice,
+                            wakeCooldownMs: Math.max(800, Math.min(10000, Number(e.target.value) || 2500)),
+                          },
+                        }))
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 font-mono-tabular text-slate-100 outline-none"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1.5">
+                  <span className="text-slate-300">Operating mode</span>
+                  <select
+                    value={settings.voice.operatingMode ?? 'always_on_wake'}
+                    onChange={(e) =>
+                      onUpdateSettings((p) => ({
+                        ...p,
+                        voice: {
+                          ...p.voice,
+                          operatingMode: e.target.value as 'always_on_wake' | 'continuous' | 'push_to_talk',
+                        },
+                      }))
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
+                  >
+                    <option value="always_on_wake">Wake-word standby</option>
+                    <option value="continuous">Continuous conversation</option>
+                    <option value="push_to_talk">Push-to-talk (manual mic)</option>
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5">
+                    <span className="text-slate-300">Wake acknowledgement phrase</span>
+                    <input
+                      type="text"
+                      value={settings.voice.ackPhrase ?? 'Yes?'}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          voice: { ...p.voice, ackPhrase: e.target.value },
+                        }))
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 text-slate-100 outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-slate-300">Inactivity timeout (sec · 0 = never)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={600}
+                      value={settings.voice.inactivityTimeoutSec ?? 0}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        const safe = !Number.isFinite(raw) || raw <= 0 ? 0 : Math.min(600, Math.round(raw));
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          voice: {
+                            ...p.voice,
+                            inactivityTimeoutSec: safe,
+                          },
+                        }));
+                      }}
+                      className="h-9 w-full rounded-lg border border-slate-500/20 bg-[#0b1120] px-3 font-mono-tabular text-slate-100 outline-none"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5">
+                  <span className="text-slate-200">Speak wake acknowledgement via local Kokoro-82M</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.voice.voiceAcknowledgement}
+                    onChange={(e) =>
+                      onUpdateSettings((p) => ({
+                        ...p,
+                        voice: { ...p.voice, voiceAcknowledgement: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 accent-blue-500"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5">
+                  <span className="text-slate-200">Automatically return to listening after speaking</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.voice.autoListenAfterResponse}
+                    onChange={(e) =>
+                      onUpdateSettings((p) => ({
+                        ...p,
+                        voice: { ...p.voice, autoListenAfterResponse: e.target.checked },
                       }))
                     }
                     className="h-4 w-4 accent-blue-500"
@@ -851,6 +1093,39 @@ export function SettingsModal({
                       className="h-4 w-4 accent-blue-500"
                     />
                   </label>
+                  <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5 text-xs">
+                    <span className="text-slate-200">Expressive emotional pacing with local voice</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.emotion.voiceExpressionEnabled !== false}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          emotion: { ...p.emotion, voiceExpressionEnabled: e.target.checked },
+                        }))
+                      }
+                      className="h-4 w-4 accent-blue-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between rounded-lg border border-slate-500/15 bg-[#0a1020] px-3.5 py-2.5 text-xs">
+                    <span className="text-slate-200">Default resting emotion</span>
+                    <select
+                      value={settings.emotion.defaultEmotion ?? 'calmness'}
+                      onChange={(e) =>
+                        onUpdateSettings((p) => ({
+                          ...p,
+                          emotion: { ...p.emotion, defaultEmotion: e.target.value as EmotionId },
+                        }))
+                      }
+                      className="rounded border border-slate-500/20 bg-[#050811] px-2 py-1 text-slate-200 outline-none"
+                    >
+                      {EMOTION_LIST.map((em) => (
+                        <option key={em.id} value={em.id}>
+                          {em.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 {sliderRow('Emotion intensity', settings.emotion.intensity, 0.0, 1.5, 0.05, (v) =>
@@ -995,19 +1270,6 @@ export function SettingsModal({
                   </div>
                 </div>
               </div>
-            )}
-
-            {category === 'voice' && (
-              <VoiceSettingsTab
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
-                onTestVoice={onTestVoice}
-                onStopSpeaking={onStopSpeaking ?? (() => undefined)}
-                voiceSessionState={voiceSessionState}
-                voicePrivacyStatus={voicePrivacyStatus}
-                voiceLatency={voiceLatency}
-                audioEngine={audioEngine}
-              />
             )}
 
             {category === 'providers' && (
@@ -1257,24 +1519,58 @@ export function SettingsModal({
               />
             )}
 
+            {category === 'privacy' && (
+              <div className="space-y-5 max-w-xl text-xs">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-100">Privacy &amp; Audio Handling</h3>
+                  <p className="mt-1 text-slate-400">
+                    Transparency on local voice synthesis, microphone status, and data retention.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-500/15 bg-[#0a1020] p-4 space-y-2.5 text-slate-300 leading-relaxed">
+                  <p>
+                    <strong className="text-slate-100">Local voice output:</strong> Spoken replies are synthesized locally by Kokoro-82M running on <span className="font-mono-tabular">127.0.0.1:8880</span>. No voice audio is sent to any cloud TTS API or third-party voice vendor.
+                  </p>
+                  <p>
+                    <strong className="text-slate-100">Microphone input:</strong> Cloud speech-to-text has been removed. VISION never silently enables browser speech recognition.
+                  </p>
+                  <p>
+                    <strong className="text-slate-100">API Keys:</strong> All credentials are stored encrypted on the server with AES-256-GCM.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={onClearHistory}
+                    className="rounded-lg border border-slate-500/25 bg-[#0c1428] px-3 py-2 text-xs text-slate-200 hover:border-red-400/40 hover:text-red-200"
+                  >
+                    Clear browsing history
+                  </button>
+                  {onClearAllChats && (
+                    <button
+                      type="button"
+                      onClick={onClearAllChats}
+                      className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200 hover:bg-red-500/20"
+                    >
+                      Clear all conversations
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {category === 'about' && (
               <div className="space-y-4 max-w-xl text-xs leading-relaxed text-slate-300">
                 <h3 className="font-display text-xl font-semibold tracking-[0.16em] text-slate-100">
-                  VISION
+                  VISION 3.0
                 </h3>
                 <p>
-                  VISION is a modular personal AI workspace featuring a custom GLSL Three.js atomic particle engine
-                  (designed around a 10-million-atom architecture with adaptive hardware scaling), a 22-state empathetic
-                  emotion engine, real-time Web Audio reactivity, ElevenLabs speech synthesis, an integrated multi-tab
-                  browser with server-side content extraction, an encrypted Unified Secret Manager, NVIDIA and OpenRouter
-                  AI orchestration, and Neon PostgreSQL persistent memory.
+                  VISION 3.0 is an AI assistant, integrated browser, and living 3D atomic particle workspace. Reasoning runs on your configured NVIDIA or OpenRouter LLM (default: NVIDIA Nemotron 3.5 Super VL), while spoken voice output runs locally through Kokoro-82M with no cloud voice API keys.
                 </p>
                 <div className="rounded-xl border border-slate-500/15 bg-[#0a1020] p-4 space-y-2 text-[11.5px]">
                   <div className="font-medium text-slate-200">Runtime notes</div>
                   <p className="text-slate-400">
-                    When running inside a web browser preview, external websites open via the built-in Reader Proxy
-                    (or direct sandboxed frame when permitted by the target site), and local secrets are stored in an
-                    AES-256-GCM encrypted server vault. Native Electron desktop packaging is separate from this web runtime.
+                    In web preview, external websites open through the built-in Reader Proxy (or direct frame when permitted), desktop OS actions honestly require the native Electron bridge, and offline wake-word detection is manual-only. While in Standby, the particle sphere render loop is paused completely.
                   </p>
                 </div>
               </div>

@@ -72,6 +72,10 @@ export function AtomicSphereCanvas({
     }
   }, [resetSignal]);
 
+  useEffect(() => {
+    engineRef.current?.syncVoiceState(engineState.voiceEngineState, engineState.isAwake);
+  }, [engineState.voiceEngineState, engineState.isAwake]);
+
   return (
     <div
       ref={mountRef}

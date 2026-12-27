@@ -34,13 +34,6 @@ import {
 } from './server/ai';
 import { fetchProviderCatalog } from './server/modelCatalog';
 import {
-  VISION_PREVIEW_SAMPLE_PHRASE,
-  listElevenLabsVoices,
-  listSharedElevenLabsVoices,
-  openElevenLabsSpeechStream,
-  testElevenLabsConnection,
-} from './server/elevenlabs';
-import {
   fetchAndExtractPage,
   getSearchSuggestions,
   searchWebMulti,
@@ -52,7 +45,20 @@ import {
   runAISearch,
   runDeepResearch,
 } from './server/searchIntelligence';
-import type { EmotionId, SearchVertical, SecretProviderId } from './src/types/vision';
+import {
+  clearKokoroBridgeConfig,
+  getKokoroBridgeConfig,
+  getKokoroStatus,
+  getLocalSttStatus,
+  listKokoroVoices,
+  streamKokoroSpeech,
+  transcribeWithLocalStt,
+  triggerKokoroSetup,
+  unloadKokoroModel,
+  updateKokoroBridgeConfig,
+} from './server/kokoro';
+import { executeServerTool } from './server/tools';
+import type { SearchVertical, SecretProviderId } from './src/types/vision';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,7 +78,6 @@ app.use((_, res, next) => {
 const SecretProviderSchema = z.enum([
   'nvidia',
   'openrouter',
-  'elevenlabs',
   'neon',
   'serper',
   'brave_search',
@@ -133,9 +138,6 @@ app.post('/api/secrets/:provider/test', async (req, res) => {
   if (provider === 'nvidia' || provider === 'openrouter') {
     const r = await testAIProviderConnection(provider, nvidiaBaseUrl);
     result = { ok: r.ok, error: r.error, detail: { modelCount: r.modelCount } };
-  } else if (provider === 'elevenlabs') {
-    const r = await testElevenLabsConnection();
-    result = { ok: r.ok, error: r.error, detail: { voiceCount: r.voiceCount } };
   } else if (provider === 'serper') {
     const r = await testSerperConnection();
     result = { ok: r.ok, error: r.error, detail: { resultCount: r.resultCount } };
@@ -154,6 +156,143 @@ app.post('/api/secrets/:provider/test', async (req, res) => {
     detail: result.detail ?? {},
     secret,
   });
+});
+
+// Local Kokoro-82M Voice routes (no cloud APIs, no API keys, no quotas)
+app.get('/api/voice/status', async (_req, res) => {
+  res.json(await getKokoroStatus());
+});
+
+app.get('/api/voice/voices', async (_req, res) => {
+  res.json(await listKokoroVoices());
+});
+
+app.get('/api/voice/config', (_req, res) => {
+  res.json(getKokoroBridgeConfig());
+});
+
+const VoiceConfigSchema = z.object({
+  serviceUrl: z.string().min(1).max(300),
+  authToken: z.string().max(300).optional(),
+});
+
+app.post('/api/voice/config', async (req, res) => {
+  const parsed = VoiceConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid companion bridge configuration.' });
+    return;
+  }
+  const result = updateKokoroBridgeConfig(parsed.data);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  const status = await getKokoroStatus();
+  res.json({ config: result.config, status });
+});
+
+app.delete('/api/voice/config', async (_req, res) => {
+  const config = clearKokoroBridgeConfig();
+  const status = await getKokoroStatus();
+  res.json({ config, status });
+});
+
+const VoiceSetupSchema = z.object({
+  langCode: z.enum(['a', 'b', 'h']).optional(),
+  voice: z.string().max(64).optional(),
+});
+
+app.post('/api/voice/setup', async (req, res) => {
+  const parsed = VoiceSetupSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid Kokoro setup request.' });
+    return;
+  }
+  const status = await triggerKokoroSetup(parsed.data);
+  res.json(status);
+});
+
+app.post('/api/voice/unload', async (_req, res) => {
+  const status = await unloadKokoroModel();
+  res.json(status);
+});
+
+const VoiceSpeakSchema = z.object({
+  text: z.string().min(1).max(2500),
+  voice: z.string().max(64).optional(),
+  speed: z.number().min(0.65).max(1.35).optional(),
+  langCode: z.enum(['a', 'b', 'h']).optional(),
+});
+
+app.post('/api/voice/speak', async (req, res) => {
+  const parsed = VoiceSpeakSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid local speech synthesis request.' });
+    return;
+  }
+  await streamKokoroSpeech({
+    ...parsed.data,
+    res,
+  });
+});
+
+app.post('/api/voice/preview', async (req, res) => {
+  const parsed = VoiceSpeakSchema.safeParse({
+    ...req.body,
+    text:
+      typeof req.body?.text === 'string' && req.body.text.trim()
+        ? req.body.text.trim().slice(0, 400)
+        : 'I am VISION, speaking locally through Kokoro.',
+  });
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid voice preview request.' });
+    return;
+  }
+  await streamKokoroSpeech({
+    ...parsed.data,
+    res,
+  });
+});
+
+app.get('/api/voice/stt/status', async (_req, res) => {
+  const stt = await getLocalSttStatus();
+  res.json(stt);
+});
+
+app.post('/api/voice/stt/transcribe', async (req, res) => {
+  const { audioBase64, language } = (req.body ?? {}) as {
+    audioBase64?: string;
+    language?: string;
+  };
+  if (typeof audioBase64 !== 'string' || audioBase64.length < 16 || audioBase64.length > 6_000_000) {
+    res.status(400).json({ error: 'Valid base64 audio payload is required.' });
+    return;
+  }
+  const result = await transcribeWithLocalStt({ audioBase64, language });
+  if (!result.ok) {
+    res.status(result.status >= 400 && result.status < 600 ? result.status : 503).json({
+      error: result.error,
+    });
+    return;
+  }
+  res.json(result);
+});
+
+// Safe typed PC/Browser tool execution endpoint (zero arbitrary shell execution)
+const ToolExecuteSchema = z.object({
+  name: z.string().min(1).max(80),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+  confirmed: z.boolean().optional(),
+});
+
+app.post('/api/tools/execute', (req, res) => {
+  const parsed = ToolExecuteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid tool request payload.' });
+    return;
+  }
+  const result = executeServerTool(parsed.data);
+  res.json({ record: result });
 });
 
 // AI provider catalogue, test, preferences, usage & chat routes (NVIDIA + OpenRouter)
@@ -360,188 +499,6 @@ app.post('/api/ai/chat', async (req, res) => {
       res.end();
     }
   }
-});
-
-// ElevenLabs voice catalogue & streaming synthesis routes
-app.get('/api/voice/voices', async (_req, res) => {
-  try {
-    const result = await listElevenLabsVoices();
-    res.json(result);
-  } catch (err) {
-    res.status(502).json({
-      voices: [],
-      configured: true,
-      fetchedAt: new Date().toISOString(),
-      error: err instanceof Error ? err.message.slice(0, 200) : 'Unable to fetch voices.',
-    });
-  }
-});
-
-app.get('/api/voice/shared', async (req, res) => {
-  try {
-    const q = (key: string) => (typeof req.query[key] === 'string' ? (req.query[key] as string) : undefined);
-    const pageSizeRaw = Number(req.query.pageSize);
-    const result = await listSharedElevenLabsVoices({
-      search: q('search'),
-      language: q('language'),
-      gender: q('gender'),
-      accent: q('accent'),
-      category: q('category'),
-      pageSize: Number.isFinite(pageSizeRaw) ? pageSizeRaw : 50,
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(502).json({
-      voices: [],
-      configured: true,
-      fetchedAt: new Date().toISOString(),
-      error: err instanceof Error ? err.message.slice(0, 200) : 'Unable to fetch shared voice library.',
-    });
-  }
-});
-
-const SpeakSchema = z.object({
-  text: z.string().min(1).max(2500),
-  voiceId: z.string().min(1).max(120),
-  modelId: z.string().min(1).max(120).optional(),
-  stability: z.number().min(0).max(1).optional(),
-  similarityBoost: z.number().min(0).max(1).optional(),
-  style: z.number().min(0).max(1).optional(),
-  speed: z.number().min(0.7).max(1.2).optional(),
-  speakerBoost: z.boolean().optional(),
-  outputFormat: z.string().max(60).optional(),
-  emotion: z.string().max(40).optional(),
-  stream: z.boolean().optional(),
-  timeoutMs: z.number().min(10_000).max(60_000).optional(),
-  requestId: z.string().max(80).optional(),
-  sessionId: z.string().max(80).optional(),
-});
-
-async function handleVoiceSynthesis(
-  req: express.Request,
-  res: express.Response,
-  payload: z.infer<typeof SpeakSchema>,
-) {
-  const abortCtrl = new AbortController();
-  // IMPORTANT: Listen on `res` (NOT `req`)! In Node.js 18+, `req.on('close')`
-  // fires as soon as the POST body finishes reading, which prematurely aborts
-  // valid TTS requests before ElevenLabs responds.
-  const onResClose = () => {
-    if (!res.writableEnded) {
-      abortCtrl.abort();
-    }
-  };
-  res.on('close', onResClose);
-
-  if (payload.requestId) res.setHeader('X-Voice-Request-Id', payload.requestId);
-  if (payload.sessionId) res.setHeader('X-Voice-Session-Id', payload.sessionId);
-
-  try {
-    const out = await openElevenLabsSpeechStream({
-      text: payload.text,
-      voiceId: payload.voiceId,
-      modelId: payload.modelId ?? 'eleven_multilingual_v2',
-      stability: payload.stability ?? 0.62,
-      similarityBoost: payload.similarityBoost ?? 0.78,
-      style: payload.style ?? 0.25,
-      speed: payload.speed ?? 0.98,
-      speakerBoost: payload.speakerBoost ?? true,
-      outputFormat: payload.outputFormat ?? 'mp3_44100_128',
-      emotion: payload.emotion as EmotionId | undefined,
-      stream: payload.stream !== false,
-      timeoutMs: payload.timeoutMs,
-      signal: abortCtrl.signal,
-    });
-    if (!out.ok) {
-      if (!res.headersSent) {
-        res.status(out.status).json({
-          error: out.error,
-          code: out.code,
-          requestId: payload.requestId,
-          sessionId: payload.sessionId,
-        });
-      }
-      return;
-    }
-
-    res.setHeader('Content-Type', out.contentType);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Voice-Stream', out.streaming ? '1' : '0');
-
-    const body = out.response.body;
-    if (body && typeof body.getReader === 'function') {
-      const reader = body.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done || abortCtrl.signal.aborted) break;
-          if (value && value.byteLength > 0) {
-            res.write(Buffer.from(value));
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      if (!res.writableEnded) res.end();
-    } else {
-      const buf = Buffer.from(await out.response.arrayBuffer());
-      if (!res.writableEnded) res.send(buf);
-    }
-  } catch (err) {
-    if (!res.headersSent && !abortCtrl.signal.aborted) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message.slice(0, 200) : 'Voice synthesis failed.',
-        requestId: payload.requestId,
-        sessionId: payload.sessionId,
-      });
-    } else if (!res.writableEnded) {
-      res.end();
-    }
-  } finally {
-    res.off('close', onResClose);
-  }
-}
-
-app.post('/api/voice/speak', async (req, res) => {
-  const parsed = SpeakSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid voice synthesis request.' });
-    return;
-  }
-  await handleVoiceSynthesis(req, res, parsed.data);
-});
-
-const PreviewSchema = z.object({
-  voiceId: z.string().min(1).max(120),
-  modelId: z.string().min(1).max(120).optional(),
-  stability: z.number().min(0).max(1).optional(),
-  similarityBoost: z.number().min(0).max(1).optional(),
-  style: z.number().min(0).max(1).optional(),
-  speed: z.number().min(0.7).max(1.2).optional(),
-  speakerBoost: z.boolean().optional(),
-  previewUrl: z.string().url().optional(),
-  requestId: z.string().max(80).optional(),
-});
-
-app.post('/api/voice/preview', async (req, res) => {
-  const parsed = PreviewSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid voice preview request.' });
-    return;
-  }
-  await handleVoiceSynthesis(req, res, {
-    text: VISION_PREVIEW_SAMPLE_PHRASE,
-    voiceId: parsed.data.voiceId,
-    modelId: parsed.data.modelId ?? 'eleven_multilingual_v2',
-    stability: parsed.data.stability ?? 0.62,
-    similarityBoost: parsed.data.similarityBoost ?? 0.78,
-    style: parsed.data.style ?? 0.25,
-    speed: parsed.data.speed ?? 0.98,
-    speakerBoost: parsed.data.speakerBoost ?? true,
-    outputFormat: 'mp3_44100_128',
-    stream: true,
-    requestId: parsed.data.requestId,
-  });
 });
 
 // Neon PostgreSQL persistence routes

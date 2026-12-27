@@ -138,6 +138,8 @@ export interface EmotionVisualMapping {
 export interface EmotionSettings {
   detectionEnabled: boolean;
   animationEnabled: boolean;
+  voiceExpressionEnabled?: boolean;
+  defaultEmotion?: EmotionId;
   intensity: number; // 0.0 - 1.5
   manualEmotion: EmotionId | null;
   customOverrides: Partial<Record<EmotionId, Partial<EmotionVisualMapping>>>;
@@ -153,6 +155,116 @@ export type VoiceSessionState =
   | 'speaking'
   | 'interrupted'
   | 'error';
+
+export type VoiceEngineState =
+  | 'STANDBY'
+  | 'WAKING'
+  | 'AWAKE'
+  | 'LISTENING'
+  | 'TRANSCRIBING'
+  | 'THINKING'
+  | 'RESPONDING'
+  | 'SPEAKING'
+  | 'INTERRUPTED'
+  | 'ERROR'
+  | 'SLEEPING';
+
+export type KokoroLangCode = 'a' | 'b' | 'h';
+
+export interface KokoroVoiceEntry {
+  id: string;
+  name: string;
+  langCode: KokoroLangCode;
+  language: string;
+  gender: 'male' | 'female';
+  accent: string;
+  description: string;
+  qualityGrade: string;
+}
+
+export type KokoroConnectionState =
+  | 'connected'
+  | 'starting'
+  | 'generating'
+  | 'disconnected'
+  | 'error';
+
+export type VoiceSttEngineMode = 'manual_only' | 'browser_opt_in';
+export type VoiceRecognitionLanguage = 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+
+export interface KokoroBridgeConfigSummary {
+  serviceUrl: string;
+  connectionMode: 'loopback' | 'remote_https';
+  authConfigured: boolean;
+  maskedToken: string;
+  isDefaultLoopback: boolean;
+}
+
+export interface LocalSttStatus {
+  engine: 'faster-whisper';
+  reachable: boolean;
+  installed: boolean;
+  loaded: boolean;
+  model: string;
+  device: string;
+  offlineCapable: boolean;
+  lastError: string | null;
+}
+
+export type WakeListenerState = 'active' | 'waiting_permission' | 'stopped' | 'error';
+
+export interface KokoroServiceStatus {
+  engine: 'kokoro-82m';
+  repoId: string;
+  reachable: boolean;
+  installed: boolean;
+  managedProcessRunning: boolean;
+  modelVersion: string;
+  status: 'unloaded' | 'downloading' | 'loading' | 'ready' | 'offline_service' | 'error';
+  connectionState: KokoroConnectionState;
+  connectionMode: 'loopback' | 'remote_https';
+  authConfigured: boolean;
+  generating: boolean;
+  progress: number;
+  message: string;
+  lastError: string | null;
+  device: string;
+  gpuName: string | null;
+  vramMb: number | null;
+  loadedLanguages: string[];
+  activeVoice: string;
+  sampleRate: number;
+  cacheDir: string;
+  cacheEntries?: number;
+  offlineMode: boolean;
+  lastLatencyMs: number | null;
+  serviceUrl: string;
+  capabilities?: {
+    britishEnglish: boolean;
+    americanEnglish: boolean;
+    indianEnglishDedicated: boolean;
+    hindiRequiresEspeak: boolean;
+  };
+}
+
+export interface VoiceEmotionPayload {
+  emotion: EmotionId;
+  intensity: number; // 0..1
+  delivery: string;
+  speaking_pace: 'slow' | 'moderate' | 'brisk';
+  response_text: string;
+}
+
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  status: 'pending_confirmation' | 'executed' | 'denied' | 'unsupported_runtime' | 'error';
+  result?: string;
+  error?: string;
+  runtime?: 'web_preview' | 'desktop_electron';
+  executedAt: string;
+}
 
 export type SpeechLifecycleState =
   | 'idle'
@@ -205,22 +317,13 @@ export interface LiveCaptionState {
   timestamp: number;
 }
 
-export interface ElevenLabsVoiceEntry {
+export interface KokoroSettings {
   voiceId: string;
-  name: string;
-  description?: string;
-  category?: string;
-  language?: string;
-  accent?: string;
-  gender?: string;
-  age?: string;
-  useCase?: string;
-  descriptive?: string;
-  previewUrl?: string;
-  labels?: Record<string, string>;
-  source: 'account' | 'shared';
-  supportsStyle: boolean;
-  supportsSpeakerBoost: boolean;
+  voiceName: string;
+  hindiVoiceId: string;
+  speed: number; // 0.65 - 1.35
+  autoDetectScript: boolean;
+  serviceUrl: string;
 }
 
 export interface AudioMetricsFrame {
@@ -247,19 +350,6 @@ export interface AudioAnimationSettings {
   idleIntensity: number; // 0.2 - 1.8
 }
 
-export interface ElevenLabsSettings {
-  voiceId: string;
-  voiceName: string;
-  modelId: string;
-  stability: number;
-  similarityBoost: number;
-  style: number;
-  speed: number;
-  speakerBoost: boolean;
-  outputFormat: string;
-  favouriteVoiceIds: string[];
-}
-
 export interface VoiceSettings {
   microphoneId: string;
   sensitivity: number; // 0.1 - 1.0 input VAD / reactivity sensitivity
@@ -284,17 +374,19 @@ export interface VoiceSettings {
   outputVolume?: number; // 0.0 - 1.0
   browserVoiceURI?: string;
   defaultVoiceMigrationVersion?: number;
+  sttEngine?: VoiceSttEngineMode;
+  recognitionLanguage?: VoiceRecognitionLanguage;
+  wakeCooldownMs?: number;
   audioAnimation: AudioAnimationSettings;
   captions: CaptionSettings;
   reliability: VoiceReliabilitySettings;
-  elevenLabs: ElevenLabsSettings;
+  kokoro: KokoroSettings;
 }
 
 export type AIProviderId = 'nvidia' | 'openrouter';
 export type SecretProviderId =
   | 'nvidia'
   | 'openrouter'
-  | 'elevenlabs'
   | 'neon'
   | 'serper'
   | 'brave_search';
@@ -491,6 +583,8 @@ export interface AIProviderSettings {
 
 export interface GeneralSettings {
   startupMode: 'workspace' | 'sphere_focus' | 'browser_split';
+  startBehavior?: 'awake' | 'standby';
+  assistantName?: string;
   language: 'en' | 'hi' | 'en-IN';
   notifications: boolean;
   displayName: string;
@@ -664,7 +758,7 @@ export interface ResearchSessionContext {
   visitedPages: Array<{ title: string; url: string; excerpt?: string; visitedAt: string }>;
 }
 
-export type WorkspaceMode = 'browse' | 'search' | 'research' | 'assist';
+export type WorkspaceMode = 'browse' | 'search' | 'research' | 'assist' | 'chat';
 
 export interface ChatAttachment {
   id: string;
@@ -684,6 +778,9 @@ export interface ChatMessage {
   modelName?: string;
   userEmotion?: EmotionId;
   visionEmotion?: EmotionId;
+  voiceEmotionPayload?: VoiceEmotionPayload;
+  transcriptSource?: 'text' | 'voice';
+  toolCalls?: ToolCallRecord[];
   attachments?: ChatAttachment[];
   pageContextUrl?: string;
   usage?: {
@@ -769,15 +866,17 @@ export interface PendingConfirmation {
 
 export type SettingsCategory =
   | 'general'
+  | 'voice'
+  | 'wake'
+  | 'emotion'
   | 'appearance'
   | 'particles'
-  | 'emotion'
-  | 'voice'
   | 'providers'
   | 'secrets'
   | 'database'
   | 'browser'
   | 'diagnostics'
+  | 'privacy'
   | 'about';
 
 export type PhysicalShapeId =

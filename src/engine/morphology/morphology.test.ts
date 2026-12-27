@@ -17,7 +17,6 @@ import {
   understandShapeRequest,
 } from './index';
 import { stripExpressionMarkers } from '../PhysicalExpressionEngine';
-import { prepareTextForSpeech } from '../../utils/voiceCommands';
 import { EMOTION_LIST } from '../emotionEngine';
 
 // 1. Sphere -> Panda (full multi-part anatomy, white+black fur contrast, NaN-free)
@@ -227,15 +226,13 @@ test('7. Casual cute compliment and all 22 emotions keep panda shape intact', ()
   }
 });
 
-// 8. Speech interruption tags stripped safely without crashing or resetting shape
-test('8. Raw [[VISION_MORPH:...]] tags never leak to visible chat or TTS speech', () => {
+// 8. Morph expression tags stripped safely without crashing or resetting shape
+test('8. Raw [[VISION_MORPH:...]] tags never leak to visible chat', () => {
   const raw = 'Turning into a panda now! [[VISION_MORPH:{"shape":"panda","reason":"user request"}]]';
   assert.equal(stripExpressionMarkers(raw), 'Turning into a panda now!');
-  assert.equal(prepareTextForSpeech(raw), 'Turning into a panda now!');
 
   const partial = 'One moment [[VISION_MORPH:{"shape":"dra';
   assert.equal(stripExpressionMarkers(partial), 'One moment');
-  assert.equal(prepareTextForSpeech(partial), 'One moment');
 });
 
 // 9. Requesting a different shape mid-transformation cancels stale streaming job cleanly

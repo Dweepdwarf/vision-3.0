@@ -1,132 +1,178 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AdaptiveVAD,
-  LocalWakeWordEngine,
-  SentenceStreamChunker,
-  VoiceLatencyTracker,
-  VoiceStateMachine,
-} from './index';
+  hasDevanagariScript,
+  prepareTextForSpeech,
+  resolveKokoroVoiceForText,
+  splitSpeechChunks,
+} from './SpeechPrep';
+import { SentenceChunker } from './SentenceChunker';
+import { VoiceStateMachine } from './VoiceStateMachine';
+import {
+  isEchoOfSpokenText,
+  isExplicitInterruptCommand,
+  isExplicitStandbyCommand,
+} from './WakeStandbyController';
+import { matchesWakePhrase, stripLeadingWakePhrase } from './LocalSpeechRecognizer';
+import { KokoroAudioPlayer } from './KokoroAudioPlayer';
+import { DEFAULT_SETTINGS } from '../../utils/defaults';
+import { validateKokoroBridgeUrl } from '../../../server/kokoro';
 
-test('VoiceStateMachine enforces valid 15-state transitions and turn-ID fencing', () => {
-  const fsm = new VoiceStateMachine();
-  assert.equal(fsm.getState(), 'disabled');
-  assert.equal(fsm.transition('speaking', 'invalid jump'), false);
-  assert.equal(fsm.transition('initialising'), true);
-  assert.equal(fsm.transition('standby'), true);
-  assert.equal(fsm.transition('wake_detected'), true);
-  assert.equal(fsm.transition('greeting'), true);
-  assert.equal(fsm.transition('listening'), true);
-  assert.equal(fsm.transition('speech_detected'), true);
-  assert.equal(fsm.transition('transcribing'), true);
-  assert.equal(fsm.transition('understanding'), true);
-  assert.equal(fsm.transition('executing_task'), true);
-  assert.equal(fsm.transition('generating_response'), true);
-  assert.equal(fsm.transition('speaking'), true);
-  assert.equal(fsm.transition('interrupted'), true);
-  assert.equal(fsm.transition('returning_to_standby'), true);
-  assert.equal(fsm.transition('standby'), true);
+describe('VoiceStateMachine', () => {
+  it('supports full lifecycle and monotonic turn fencing', () => {
+    const fsm = new VoiceStateMachine('STANDBY');
+    assert.equal(fsm.getSnapshot().isDormant, true);
 
-  const t1 = fsm.nextTurnId();
-  const t2 = fsm.nextTurnId();
-  assert.ok(t2 > t1);
+    assert.equal(fsm.transition('WAKING'), true);
+    assert.equal(fsm.getSnapshot().isAwake, true);
+
+    const turn1 = fsm.beginTurn();
+    assert.equal(fsm.transition('LISTENING', undefined, { turnId: turn1 }), true);
+    assert.equal(fsm.transition('TRANSCRIBING', { partialTranscript: 'Hello' }, { turnId: turn1 }), true);
+    assert.equal(fsm.transition('THINKING', { committedTranscript: 'Hello Vision' }, { turnId: turn1 }), true);
+    assert.equal(fsm.transition('RESPONDING', undefined, { turnId: turn1 }), true);
+    assert.equal(fsm.transition('SPEAKING', undefined, { turnId: turn1 }), true);
+
+    // Interruption invalidates turn1
+    const turn2 = fsm.interrupt('user interrupted');
+    assert.ok(turn2 > turn1);
+    assert.equal(fsm.getSnapshot().state, 'INTERRUPTED');
+    assert.equal(fsm.transition('AWAKE', undefined, { turnId: turn1 }), false);
+    assert.equal(fsm.transition('LISTENING', undefined, { turnId: turn2 }), true);
+
+    assert.equal(fsm.transition('SLEEPING'), true);
+    assert.equal(fsm.transition('STANDBY'), true);
+    assert.equal(fsm.getSnapshot().isDormant, true);
+  });
 });
 
-test('VoiceStateMachine supports thinking and returning_to_listening continuous conversation loop', () => {
-  const fsm = new VoiceStateMachine();
-  assert.equal(fsm.transition('initialising'), true);
-  assert.equal(fsm.transition('listening'), true);
-  assert.equal(fsm.isActiveConversation(), true);
-  assert.equal(fsm.transition('speech_detected'), true);
-  assert.equal(fsm.transition('transcribing'), true);
-  assert.equal(fsm.transition('understanding'), true);
-  assert.equal(fsm.transition('thinking'), true);
-  assert.equal(fsm.isActiveConversation(), true);
-  assert.equal(fsm.transition('generating_response'), true);
-  assert.equal(fsm.transition('speaking'), true);
-  assert.equal(fsm.transition('returning_to_listening'), true);
-  assert.equal(fsm.isActiveConversation(), true);
-  assert.equal(fsm.transition('listening'), true);
-  assert.equal(fsm.transition('returning_to_standby'), true);
-  assert.equal(fsm.isActiveConversation(), false);
-  assert.equal(fsm.transition('standby'), true);
-  assert.equal(fsm.isActiveConversation(), false);
+describe('SpeechPrep', () => {
+  it('strips Markdown, code blocks, URLs, citations, and VISION tags while keeping pauses', () => {
+    const input = [
+      '[[VISION_EXPR:{"shape":"atomic_core"}]]',
+      '# Heading',
+      'Check **this** `snippet` [source](https://example.com) [1, 2] https://foo.bar/baz.',
+      '```ts\nconst x = 1;\n```',
+      '- Point one.',
+      '- Point two!',
+    ].join('\n');
+
+    const prepared = prepareTextForSpeech(input);
+    assert.equal(prepared.includes('VISION_EXPR'), false);
+    assert.equal(prepared.includes('```'), false);
+    assert.equal(prepared.includes('https://'), false);
+    assert.equal(prepared.includes('[1, 2]'), false);
+    assert.equal(prepared.includes('**'), false);
+    assert.equal(prepared.includes('`'), false);
+    assert.match(prepared, /Heading/);
+    assert.match(prepared, /Check this snippet source\./);
+    assert.match(prepared, /Point one\. Point two!/);
+  });
+
+  it('defaults to bm_george British male and switches to verified Hindi voice only for Devanagari', () => {
+    const en = resolveKokoroVoiceForText('Good evening, sir.', DEFAULT_SETTINGS.voice.kokoro);
+    assert.equal(en.voice, 'bm_george');
+    assert.equal(en.langCode, 'b');
+
+    assert.equal(hasDevanagariScript('नमस्ते'), true);
+    assert.equal(hasDevanagariScript('Hello world'), false);
+
+    const hi = resolveKokoroVoiceForText('नमस्ते, मैं विज़न हूँ।', DEFAULT_SETTINGS.voice.kokoro);
+    assert.equal(hi.voice, 'hm_omega');
+    assert.equal(hi.langCode, 'h');
+
+    const noAuto = resolveKokoroVoiceForText('नमस्ते', {
+      ...DEFAULT_SETTINGS.voice.kokoro,
+      autoDetectScript: false,
+    });
+    assert.equal(noAuto.voice, 'bm_george');
+    assert.equal(noAuto.langCode, 'b');
+  });
+
+  it('splits long answers cleanly without losing trailing words', () => {
+    const text =
+      'First sentence is clear and calm. Second sentence adds helpful technical context about local speech synthesis. Third sentence finishes smoothly with final instructions!';
+    const chunks = splitSpeechChunks(text, 75);
+    assert.ok(chunks.length >= 3);
+    assert.equal(chunks.join(' '), text);
+    assert.ok(chunks[chunks.length - 1].endsWith('final instructions!'));
+  });
 });
 
-test('LocalWakeWordEngine detects Indian English/Hindi variants, enforces cooldown, guards self-echo, and uploads zero bytes', () => {
-  const engine = new LocalWakeWordEngine();
-  engine.configure({ wakePhrase: 'VISION', enabled: true, sensitivity: 0.7, cooldownMs: 2000 });
-
-  assert.equal(engine.getCloudAudioBytesDuringStandby(), 0);
-
-  const m1 = engine.evaluateTranscript('hey vijin open instagram', { nowMs: 1000 });
-  assert.equal(m1.detected, true);
-  assert.equal(m1.remainder, 'open instagram');
-
-  // Cooldown suppresses immediate duplicate trigger
-  const m2 = engine.evaluateTranscript('vision', { nowMs: 1500 });
-  assert.equal(m2.detected, false);
-  assert.equal(m2.suppressedReason, 'cooldown');
-
-  // Self-output echo guard blocks non-interrupt self mentions
-  const m3 = engine.evaluateTranscript('VISION is processing your request', { nowMs: 5000, visionSpeaking: true });
-  assert.equal(m3.detected, false);
-  assert.equal(m3.suppressedReason, 'self_output');
-
-  // Explicit interrupt command cuts through while speaking
-  const m4 = engine.evaluateTranscript('VISION stop', { nowMs: 5100, visionSpeaking: true });
-  assert.equal(m4.detected, true);
+describe('LocalSpeechRecognizer wake-word helpers', () => {
+  it('matches standalone wake phrase VISION and strips leading wake phrase cleanly', () => {
+    assert.equal(matchesWakePhrase('VISION', 'VISION'), true);
+    assert.equal(matchesWakePhrase('Hey Vision, open YouTube.', 'VISION'), true);
+    assert.equal(matchesWakePhrase('This revision looks good', 'VISION'), false);
+    assert.equal(matchesWakePhrase('Television is loud', 'VISION'), false);
+    assert.equal(stripLeadingWakePhrase('Hey Vision, what is the weather?', 'VISION'), 'what is the weather?');
+    assert.equal(stripLeadingWakePhrase('Vision.', 'VISION'), '');
+  });
 });
 
-test('AdaptiveVAD adapts noise floor, detects speech onset with hysteresis, and flags speaker echo', () => {
-  const vad = new AdaptiveVAD();
-  vad.setSensitivity(0.7);
-
-  // Quiet background should remain inactive
-  for (let i = 0; i < 6; i++) {
-    const r = vad.process({ rms: 0.01, peak: 0.02, low: 0.02, mid: 0.01, high: 0.01, dtMs: 30, outputPlaying: false });
-    assert.equal(r.voiceActive, false);
-  }
-
-  // Sustained speech-band energy triggers onset
-  let sawOnset = false;
-  for (let i = 0; i < 6; i++) {
-    const r = vad.process({ rms: 0.14, peak: 0.25, low: 0.04, mid: 0.22, high: 0.03, dtMs: 30, outputPlaying: false });
-    if (r.speechOnset) sawOnset = true;
-  }
-  assert.equal(sawOnset, true);
-
-  // Low mic energy during speaker output flagged as likely echo
-  const echoRes = vad.process({ rms: 0.08, peak: 0.12, low: 0.04, mid: 0.1, high: 0.02, dtMs: 30, outputPlaying: true, outputRms: 0.35 });
-  assert.equal(echoRes.likelyEcho, true);
+describe('KokoroAudioPlayer duplicate guard', () => {
+  it('prevents duplicate playback of identical replies within the dedupe window', () => {
+    const player = new KokoroAudioPlayer();
+    assert.equal(player.shouldSkipDuplicate('turn-1::hello', 2000), false);
+    assert.equal(player.shouldSkipDuplicate('turn-1::hello', 2000), true);
+    assert.equal(player.shouldSkipDuplicate('turn-2::hello', 2000), false);
+    assert.equal(player.getPlaybackPhase(), 'idle');
+  });
 });
 
-test('SentenceStreamChunker handles abbreviations, Hindi danda, and flushes cleanly', () => {
-  const chunker = new SentenceStreamChunker();
-  const c1 = chunker.push('Dr. Sharma said hello to everyone today. ');
-  assert.equal(c1.length, 1);
-  assert.equal(c1[0], 'Dr. Sharma said hello to everyone today.');
-
-  const c2 = chunker.push('नमस्ते, मैं विज़न हूँ। कैसे मदद करूँ');
-  assert.equal(c2.length, 1);
-  assert.ok(c2[0].endsWith('।'));
-
-  const tail = chunker.flush();
-  assert.equal(tail.length, 1);
-  assert.equal(tail[0], 'कैसे मदद करूँ');
+describe('Kokoro bridge URL security validation', () => {
+  it('allows loopback HTTP/HTTPS and remote HTTPS, while rejecting insecure remote HTTP and SSRF IPs', () => {
+    assert.equal(validateKokoroBridgeUrl('http://127.0.0.1:8880').ok, true);
+    assert.equal(validateKokoroBridgeUrl('http://localhost:8880').ok, true);
+    assert.equal(validateKokoroBridgeUrl('https://kokoro-win.example.ts.net').ok, true);
+    assert.equal(validateKokoroBridgeUrl('http://kokoro-win.example.com').ok, false);
+    assert.equal(validateKokoroBridgeUrl('https://169.254.169.254').ok, false);
+    assert.equal(validateKokoroBridgeUrl('https://192.168.1.50:8880').ok, false);
+    assert.equal(validateKokoroBridgeUrl('not-a-url').ok, false);
+  });
 });
 
-test('VoiceLatencyTracker reports null honestly until measured', () => {
-  const tracker = new VoiceLatencyTracker();
-  const initial = tracker.getSnapshot();
-  assert.equal(initial.wakeAckLatencyMs, null);
-  assert.equal(initial.firstTokenLatencyMs, null);
-  assert.equal(initial.firstAudioLatencyMs, null);
-  assert.equal(initial.interruptionLatencyMs, null);
+describe('SentenceChunker', () => {
+  it('chunks streaming tokens cleanly on sentence boundaries', () => {
+    const chunker = new SentenceChunker();
+    const out1 = chunker.push('Hello there, how can I help you today? ');
+    assert.equal(out1.length, 1);
+    assert.equal(out1[0], 'Hello there, how can I help you today?');
 
-  tracker.mark('wake');
-  tracker.mark('ack');
-  const after = tracker.getSnapshot();
-  assert.equal(typeof after.wakeAckLatencyMs, 'number');
-  assert.equal(after.firstAudioLatencyMs, null);
+    const out2 = chunker.push('I am ready');
+    assert.equal(out2.length, 0);
+    assert.equal(chunker.flush(), 'I am ready');
+  });
+});
+
+describe('WakeStandbyController intent detection', () => {
+  it('matches explicit standby commands without false-positiving on questions', () => {
+    assert.equal(isExplicitStandbyCommand('go to sleep'), true);
+    assert.equal(isExplicitStandbyCommand('Vision, go to standby.'), true);
+    assert.equal(isExplicitStandbyCommand('sleep'), true);
+    assert.equal(isExplicitStandbyCommand('good night vision'), true);
+    assert.equal(isExplicitStandbyCommand('Stop listening'), true);
+    assert.equal(isExplicitStandbyCommand('Why do humans need sleep?'), false);
+    assert.equal(isExplicitStandbyCommand('How does standby mode save battery?'), false);
+  });
+
+  it('matches explicit interrupt/stop commands without blocking normal questions', () => {
+    assert.equal(isExplicitInterruptCommand('stop'), true);
+    assert.equal(isExplicitInterruptCommand('Vision, stop!'), true);
+    assert.equal(isExplicitInterruptCommand('stop talking'), true);
+    assert.equal(isExplicitInterruptCommand('be quiet'), true);
+    assert.equal(isExplicitInterruptCommand('wait'), true);
+    assert.equal(isExplicitInterruptCommand('cancel'), true);
+    assert.equal(isExplicitInterruptCommand('How do I stop procrastinating?'), false);
+    assert.equal(isExplicitInterruptCommand('Tell me about bus stops'), false);
+  });
+
+  it('suppresses speaker echo without ever blocking stop or go to sleep commands', () => {
+    const spoken = 'Good evening, I am running locally and ready to help with your research today.';
+    assert.equal(isEchoOfSpokenText('running locally and ready to help', spoken), true);
+    assert.equal(isEchoOfSpokenText('ready to help with your research', spoken), true);
+    assert.equal(isEchoOfSpokenText('stop', spoken), false);
+    assert.equal(isEchoOfSpokenText('go to sleep', spoken), false);
+    assert.equal(isEchoOfSpokenText('what is the weather in Delhi', spoken), false);
+  });
 });

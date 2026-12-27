@@ -1,0 +1,19 @@
+# Official hexgrad/kokoro-82M local inference dependencies
+# Windows 11 (Ryzen 5 7535HS + RTX 3050 6GB VRAM + 16GB RAM):
+#   1) Install espeak-ng (.msi) and ensure it is on PATH
+#   2) Install CUDA PyTorch FIRST for RTX 3050 acceleration:
+#        pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+#      (Or CPU fallback: pip install torch torchvision torchaudio)
+#   3) Then install this file:
+#        pip install -r requirements.txt
+
+kokoro>=0.9.4
+soundfile>=0.12.1
+numpy>=1.26.0
+fastapi>=0.115.0
+uvicorn>=0.32.0
+pydantic>=2.7.0
+
+# Optional 100% local offline Speech-to-Text (STT) on Windows 11:
+#   pip install faster-whisper
+# Enables POST /stt/transcribe and local wake-word / command recognition without any cloud API.

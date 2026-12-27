@@ -15,6 +15,7 @@ import type {
   ParticleEngineSettings,
   ParticleQualityPreset,
   ReconstructionMode,
+  VoiceEngineState,
   VoiceSessionState,
 } from '../types/vision';
 import { VISIONIdentityController } from './VISIONIdentityController';
@@ -54,6 +55,7 @@ export interface AtomicEngineState {
   emotion: EmotionSettings;
   operationalState: OperationalState;
   voiceSessionState?: VoiceSessionState;
+  voiceEngineState?: VoiceEngineState;
   cognitiveActivity?: CognitiveActivityId;
   audioAnimation?: AudioAnimationSettings;
   detectedUserEmotion: EmotionId;
@@ -66,6 +68,7 @@ export interface AtomicEngineState {
   audioMid: number;
   audioHigh: number;
   navarasa?: NavarasaPreferences;
+  isAwake?: boolean;
 }
 
 function detectSoftwareWebGL(): { isSoftware: boolean; rendererString: string } {
@@ -197,6 +200,7 @@ export class AtomicParticleEngine {
   private thinkingLevel = 0;
   private speakingLevel = 0;
   private sleepLevel = 0;
+  private assemblyLevel = 1;
   private groundTime = 0;
   private groundPointerActive = 0;
 
@@ -264,6 +268,8 @@ export class AtomicParticleEngine {
   private lastDiagnostics: SphereDiagnosticsData | null = null;
   private rafId: number | null = null;
   private disposed = false;
+  private renderPaused = false;
+  private lastDormant = false;
   private lastFrameMs = 0;
   private resizeObserver: ResizeObserver | null = null;
   private contextLostHandler: ((e: Event) => void) | null = null;
@@ -626,8 +632,31 @@ export class AtomicParticleEngine {
     }
   }
 
-  private scheduleNextFrame(): void {
+  public syncVoiceState(voiceState?: VoiceEngineState, isAwake?: boolean): void {
     if (this.disposed) return;
+    const isDormant =
+      isAwake === false || voiceState === 'STANDBY' || voiceState === 'SLEEPING';
+    if (this.lastDormant && !isDormant) {
+      this.triggerEnergyPulse(0, 0, 0, 1.2);
+      this.wakeRenderLoop();
+    } else if (!isDormant && this.renderPaused) {
+      this.wakeRenderLoop();
+    } else if (isDormant && !this.lastDormant && this.renderPaused) {
+      // ensure one smooth transition frame runs if woken externally
+      this.wakeRenderLoop();
+    }
+    this.lastDormant = isDormant;
+  }
+
+  public wakeRenderLoop(): void {
+    if (this.disposed || !this.renderPaused) return;
+    this.renderPaused = false;
+    this.lastFrameMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.scheduleNextFrame();
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed || this.renderPaused) return;
     if (this.isSoftwareGl) {
       // Wait for software GL fenceSync before queueing next frame so SwiftShader stays responsive
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -646,7 +675,7 @@ export class AtomicParticleEngine {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.renderPaused) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const rawDtMs = Math.max(1, now - this.lastFrameMs);
     const dtSec = clamp(rawDtMs / 1000, 0.004, 0.08);
@@ -655,6 +684,19 @@ export class AtomicParticleEngine {
     if (!this.gpuResources.isContextLost()) {
       this.updateAndRender(dtSec, now, rawDtMs);
     }
+
+    // Pause the render loop completely once dormant & settled so STANDBY consumes 0 GPU frames
+    const st = this.stateRef.current;
+    const isDormant =
+      st.isAwake === false ||
+      st.voiceEngineState === 'STANDBY' ||
+      st.voiceEngineState === 'SLEEPING';
+    if (isDormant && this.assemblyLevel <= 0.006 && this.sleepLevel >= 0.94) {
+      this.renderPaused = true;
+      this.rafId = null;
+      return;
+    }
+
     this.scheduleNextFrame();
   }
 
@@ -782,49 +824,61 @@ export class AtomicParticleEngine {
     const shapeAnimEnabled = pe.shapeSpecificAnimation !== false;
 
     const vs = st.voiceSessionState;
+    const ve = st.voiceEngineState;
     const op = st.operationalState;
     const isSpeakingNow =
       speechSample.motion.speaking ||
+      ve === 'SPEAKING' ||
       vs === 'speaking' ||
       op === 'speaking';
+    const isTranscribingNow = !isSpeakingNow && ve === 'TRANSCRIBING';
     const isListeningNow =
-      !isSpeakingNow && (vs === 'listening' || vs === 'wake_detected' || op === 'listening' || op === 'audio_received');
+      !isSpeakingNow &&
+      (isTranscribingNow ||
+        ve === 'LISTENING' ||
+        ve === 'WAKING' ||
+        ve === 'INTERRUPTED' ||
+        vs === 'listening' ||
+        vs === 'wake_detected' ||
+        op === 'listening' ||
+        op === 'audio_received');
     const isThinkingNow =
-      !isSpeakingNow && !isListeningNow && (vs === 'processing' || op === 'thinking');
-    const isSleepNow = !isSpeakingNow && !isListeningNow && !isThinkingNow && op === 'sleep';
+      !isSpeakingNow &&
+      !isListeningNow &&
+      (ve === 'THINKING' || ve === 'RESPONDING' || vs === 'processing' || op === 'thinking');
+    const isErrorNow = ve === 'ERROR';
+    const isSleepNow =
+      !isSpeakingNow &&
+      !isListeningNow &&
+      !isThinkingNow &&
+      (ve === 'STANDBY' || ve === 'SLEEPING' || st.isAwake === false || op === 'sleep');
 
     // Smooth expression weight transitions (never snap harshly between states)
     const stateLerp = Math.min(1, dtSec * 4.8);
-    this.listeningLevel += ((isListeningNow ? 1 : 0) - this.listeningLevel) * stateLerp;
-    this.thinkingLevel += ((isThinkingNow ? 1 : 0) - this.thinkingLevel) * stateLerp;
+    const listenTarget = isTranscribingNow ? 1.15 : isListeningNow ? 1 : 0;
+    this.listeningLevel += (listenTarget - this.listeningLevel) * stateLerp;
+    this.thinkingLevel += ((isThinkingNow ? 1 : isErrorNow ? 0.55 : 0) - this.thinkingLevel) * stateLerp;
     this.speakingLevel += ((isSpeakingNow ? 1 : 0) - this.speakingLevel) * stateLerp;
-    this.sleepLevel += ((isSleepNow ? 1 : 0) - this.sleepLevel) * Math.min(1, dtSec * 2.4);
+    this.sleepLevel += ((isSleepNow ? 1 : 0) - this.sleepLevel) * Math.min(1, dtSec * 3.2);
 
-    // Real live mic energy during listening (strictly mic source, zero fake values)
+    // Ground <-> Sphere assembly transition:
+    // Dormant (STANDBY / SLEEPING / isAwake === false) collapses ALL particles to ground
+    // and then pauses the animation loop; WAKING reassembles smoothly into the living sphere.
+    const targetAssembly =
+      st.isAwake === false || ve === 'STANDBY' || ve === 'SLEEPING' ? 0 : 1;
+    const assemblySpeed = targetAssembly > this.assemblyLevel ? 2.1 : 2.8;
+    if (Math.abs(targetAssembly - this.assemblyLevel) < 0.004) {
+      this.assemblyLevel = targetAssembly;
+    } else {
+      this.assemblyLevel += (targetAssembly - this.assemblyLevel) * Math.min(1, dtSec * assemblySpeed);
+    }
+
+    // Strictly real Web Audio FFT/RMS energy from local Kokoro-82M output (zero fake waves)
     const liveMicLevel = isListeningNow && liveAudio.source === 'mic' ? clamp(liveAudio.intensity, 0, 1) : 0;
-
-    // When speaking via browser speechSynthesis (no Web Audio AnalyserNode stream),
-    // drive a smooth deterministic syllable-cadence envelope so the sphere & ground
-    // visibly pulse like JARVIS instead of sitting motionless.
-    const hasRealOutputAudio = speechSample.effectiveEnergy > 0.05;
-    const t = sim.time;
-    const cadenceWave =
-      this.speakingLevel > 0.02 && !hasRealOutputAudio
-        ? this.speakingLevel *
-          (0.32 +
-            0.22 * Math.sin(t * 7.8) * Math.sin(t * 2.1 + 0.6) +
-            0.14 * Math.sin(t * 13.4 + 1.1))
-        : 0;
-    const outEnergy = hasRealOutputAudio ? speechSample.effectiveEnergy : clamp(cadenceWave, 0, 0.85);
-    const outBass = hasRealOutputAudio
-      ? speechSample.effectiveBass
-      : clamp(cadenceWave * 0.85 + this.speakingLevel * 0.08 * Math.sin(t * 4.2), 0, 0.85);
-    const outMid = hasRealOutputAudio
-      ? speechSample.effectiveMid
-      : clamp(cadenceWave * 1.1, 0, 0.9);
-    const outHigh = hasRealOutputAudio
-      ? speechSample.effectiveHigh
-      : clamp(cadenceWave * 0.65 + this.speakingLevel * 0.1 * Math.abs(Math.sin(t * 17.5)), 0, 0.8);
+    const outEnergy = liveAudio.source === 'output' ? speechSample.effectiveEnergy : 0;
+    const outBass = liveAudio.source === 'output' ? speechSample.effectiveBass : 0;
+    const outMid = liveAudio.source === 'output' ? speechSample.effectiveMid : 0;
+    const outHigh = liveAudio.source === 'output' ? speechSample.effectiveHigh : 0;
 
     const effectiveShapeMotion = shapeAnimEnabled
       ? isSpeakingNow
@@ -932,6 +986,8 @@ export class AtomicParticleEngine {
       u.uSpeakingLevel.value = this.speakingLevel;
       u.uSleepLevel.value = this.sleepLevel;
       u.uListeningGlowGain.value = listenGlowGain;
+      u.uAssembly.value = this.assemblyLevel;
+      u.uGroundLocalY.value = -1.85 - (this.panY + this.stageOffsetY);
       this.calibratePointSizing(this.material, this.currentParticleCount);
     }
 
@@ -972,8 +1028,9 @@ export class AtomicParticleEngine {
       }
     }
 
-    // 8. Sync orbital rings to live Colour Alchemy
-    const showOrbitals = pe.enableOrbitals && this.morphAmount < 0.72;
+    // 8. Sync orbital rings to live Colour Alchemy + assembly state
+    const ringAssembly = clamp((this.assemblyLevel - 0.35) / 0.65, 0, 1);
+    const showOrbitals = pe.enableOrbitals && this.morphAmount < 0.72 && ringAssembly > 0.01;
     const [s0, s1, s2] = idOut.alchemy.stopRgb;
     for (let i = 0; i < this.orbitalRings.length; i++) {
       const ring = this.orbitalRings[i];
@@ -987,7 +1044,9 @@ export class AtomicParticleEngine {
         i === 0 ? s1.b : s2.b,
       );
       ring.mat.uniforms.uOpacity.value =
-        (i === 0 ? 0.36 : i === 1 ? 0.26 : 0.18) * (1 - this.morphAmount * 0.9);
+        (i === 0 ? 0.36 : i === 1 ? 0.26 : 0.18) * (1 - this.morphAmount * 0.9) * ringAssembly;
+      const ringScale = 0.85 + 0.15 * ringAssembly;
+      ring.mesh.scale.setScalar(ringScale);
       ring.mesh.rotation.y += ring.spin * sim.orbitalSpeed * dtSec;
       ring.mesh.rotation.x = ring.baseTiltX + Math.sin(sim.time * 0.25 + i) * 0.06;
     }

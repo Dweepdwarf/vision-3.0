@@ -1,4 +1,4 @@
-import { Mic, MicOff, Sparkles, Volume2 } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type { OperationalState } from '../types/vision';
 import { OPERATIONAL_STATE_LABELS } from '../engine/emotionEngine';
 import { MiniSphere } from './MiniSphere';
@@ -11,8 +11,6 @@ interface AssistantPanelProps {
   activeUrl: string;
   activePageTitle: string;
   lastAssistantMessage: string;
-  isVoiceActive: boolean;
-  onToggleVoice: () => void;
   onQuickAction: (action: 'summarize' | 'extract' | 'related' | 'open_secrets') => void;
 }
 
@@ -24,8 +22,6 @@ export function AssistantPanel({
   activeUrl,
   activePageTitle,
   lastAssistantMessage,
-  isVoiceActive,
-  onToggleVoice,
   onQuickAction,
 }: AssistantPanelProps) {
   const hasWebPage = activeUrl !== 'about:vision';
@@ -41,7 +37,6 @@ export function AssistantPanel({
       aria-label="VISION Assistant panel"
       className="flex min-h-[168px] shrink-0 flex-col justify-between overflow-hidden rounded-2xl border border-slate-400/14 bg-[#060a14] px-4 py-3"
     >
-      {/* Header row matching reference */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" />
@@ -70,7 +65,6 @@ export function AssistantPanel({
         </div>
       </div>
 
-      {/* Main row: Mini particle sphere on left + rounded message box on right */}
       <div className="mt-2 flex min-h-0 flex-1 items-center gap-3.5">
         <MiniSphere
           size={82}
@@ -85,67 +79,48 @@ export function AssistantPanel({
               (aiOnline
                 ? hasWebPage
                   ? `${activePageTitle || activeUrl} is now open. Would you like me to summarise this page or extract key details?`
-                  : 'Ready whenever you are. Search the web, open a site, or speak using the microphone.'
+                  : 'Ready whenever you are. Ask a question, search the web, or open any site.'
                 : 'Add an NVIDIA or OpenRouter key in Settings → Secrets to activate live assistant responses.')}
           </p>
 
-          <div className="mt-1.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
-              {hasWebPage ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onQuickAction('summarize')}
-                    className="rounded-md bg-blue-500/14 px-2 py-0.5 text-[10.5px] font-medium text-blue-200 hover:bg-blue-500/24 whitespace-nowrap shrink-0"
-                  >
-                    Summarise
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onQuickAction('extract')}
-                    className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white whitespace-nowrap shrink-0"
-                  >
-                    Extract facts
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onQuickAction('related')}
-                    className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white whitespace-nowrap shrink-0"
-                  >
-                    Related
-                  </button>
-                </>
-              ) : !aiOnline ? (
+          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto min-w-0">
+            {hasWebPage ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => onQuickAction('open_secrets')}
+                  onClick={() => onQuickAction('summarize')}
                   className="rounded-md bg-blue-500/14 px-2 py-0.5 text-[10.5px] font-medium text-blue-200 hover:bg-blue-500/24 whitespace-nowrap shrink-0"
                 >
-                  Configure Secrets
+                  Summarise
                 </button>
-              ) : operationalState === 'speaking' ? (
-                <span className="inline-flex items-center gap-1 text-[10.5px] text-blue-300 whitespace-nowrap">
-                  <Volume2 className="h-3 w-3" /> Speaking
-                </span>
-              ) : (
-                <span className="text-[10.5px] text-slate-500 whitespace-nowrap">
-                  Listening ready
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onToggleVoice}
-              aria-label={isVoiceActive ? 'Stop voice listening' : 'Start voice listening'}
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors ${
-                isVoiceActive
-                  ? 'bg-blue-500/25 text-blue-200'
-                  : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
-              }`}
-            >
-              {isVoiceActive ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onQuickAction('extract')}
+                  className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white whitespace-nowrap shrink-0"
+                >
+                  Extract facts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onQuickAction('related')}
+                  className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white whitespace-nowrap shrink-0"
+                >
+                  Related
+                </button>
+              </>
+            ) : !aiOnline ? (
+              <button
+                type="button"
+                onClick={() => onQuickAction('open_secrets')}
+                className="rounded-md bg-blue-500/14 px-2 py-0.5 text-[10.5px] font-medium text-blue-200 hover:bg-blue-500/24 whitespace-nowrap shrink-0"
+              >
+                Configure Secrets
+              </button>
+            ) : (
+              <span className="text-[10.5px] text-slate-500 whitespace-nowrap">
+                Text chat ready
+              </span>
+            )}
           </div>
         </div>
       </div>
