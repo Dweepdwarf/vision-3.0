@@ -238,6 +238,18 @@ export function parseVoiceControlAction(input: string): VoiceControlAction {
  * Prevents duplicate final speech transcripts emitted by browser SpeechRecognition
  * engines during rapid restarts or overlapping final events.
  */
+
+/**
+ * SpeechRecognition retains earlier final results while a newer phrase is
+ * still interim. Only the newest result determines whether the current event
+ * contains a final endpoint; any older final result is not sufficient.
+ */
+export function isLatestSpeechResultFinal(
+  results: ArrayLike<{ isFinal: boolean }>,
+): boolean {
+  return results.length > 0 && Boolean(results[results.length - 1]?.isFinal);
+}
+
 export function isDuplicateTranscript(
   prevText: string,
   prevAtMs: number,

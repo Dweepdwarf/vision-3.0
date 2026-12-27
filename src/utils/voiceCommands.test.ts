@@ -4,6 +4,7 @@ import {
   computeCaptionReveal,
   computeVadThreshold,
   isDuplicateTranscript,
+  isLatestSpeechResultFinal,
   isIntentionalCancellation,
   matchWakePhrase,
   parseStandbyIntent,
@@ -183,4 +184,18 @@ test('stripReasoningBlocks and prepareTextForSpeech never speak hidden analysis 
   const spoken = prepareTextForSpeech(raw);
   assert.ok(!spoken.includes('analyze the question'));
   assert.ok(spoken.includes('The answer is 42.'));
+});
+
+test('speech recognition only completes a turn when the newest result is final', () => {
+  // Earlier finalized phrases remain in SpeechRecognitionResultList while
+  // the newest phrase is still being composed.
+  assert.equal(isLatestSpeechResultFinal([
+    { isFinal: true },
+    { isFinal: false },
+  ]), false);
+  assert.equal(isLatestSpeechResultFinal([
+    { isFinal: true },
+    { isFinal: true },
+  ]), true);
+  assert.equal(isLatestSpeechResultFinal([]), false);
 });

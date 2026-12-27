@@ -243,14 +243,14 @@ export function VoiceSettingsTab({
               </div>
               <span className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-950/35 px-2 py-0.5 text-[10px] text-emerald-300">
                 <ShieldCheck className="h-3 w-3" />
-                Local matching only
+                Local phrase matching
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {toggleRow(
                 'Enable wake-word listening',
-                'Listen locally for your wake phrase without sending continuous mic audio to cloud AI.',
+                'Phrase matching runs locally, but browser speech recognition may process microphone audio through browser/vendor services. Offline-only capture is not guaranteed.',
                 v.wakeWordEnabled,
                 (checked) =>
                   onUpdateSettings((p) => ({
