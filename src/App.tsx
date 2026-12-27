@@ -3284,11 +3284,16 @@ export default function App() {
     rec.onresult = (event) => {
       if (dispatchedThisTurn) return;
       let transcript = '';
-      let isFinal = false;
+      // SpeechRecognition keeps earlier final results in the list while the
+      // newest result may still be interim. A previous final result must not
+      // cause the current, unfinished phrase to be dispatched as complete.
       for (let i = 0; i < event.results.length; i++) {
         transcript += event.results[i][0].transcript;
-        if (event.results[i].isFinal) isFinal = true;
       }
+      const latestResult = event.results.length > 0
+        ? event.results[event.results.length - 1]
+        : undefined;
+      const isFinal = Boolean(latestResult?.isFinal);
       const clean = transcript.trim();
       latestTranscript = clean;
       setLiveTranscript(clean);
